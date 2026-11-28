@@ -3,3 +3,4 @@
 #include "./random_bytes.c"
 #include "./random_number_in_range.c"
 #include "./sha512.c"
+#include "./tagged_hash.c"

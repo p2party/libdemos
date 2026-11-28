@@ -7,8 +7,21 @@ set(DEMOS_TEST_SUITES commit shamir crypto merkle)
 foreach(suite IN LISTS DEMOS_TEST_SUITES)
   add_executable(${suite}_test ./${suite}.test.c)
   target_link_libraries(${suite}_test demos_static)
-  add_test(NAME ${suite} COMMAND ${suite}_test)
+  if(suite STREQUAL "merkle")
+    add_test(NAME ${suite} COMMAND ${suite}_test ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.txt)
+  else()
+    add_test(NAME ${suite} COMMAND ${suite}_test)
+  endif()
 endforeach()
+
+# The Merkle and commitment vectors come from an independent Python model;
+# this test fails if the committed file and the model disagree.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME merkle_vectors
+           COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.py
+                   --check ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.txt)
+endif()
 
 add_executable(faults_test ./faults.test.c)
 target_link_libraries(faults_test demos_static_test)

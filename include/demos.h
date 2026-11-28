@@ -135,6 +135,9 @@ extern "C"
           public_keys[IDENTITIES_LEN * crypto_sign_ed25519_PUBLICKEYBYTES],
       uint8_t commit_details[crypto_auth_hmacsha512_BYTES]);
 
+  /* commit = TH("demos/commit/v2", details || in), where
+   * TH(tag, m) = SHA-512(len(tag) as one byte || tag || m) and in is the
+   * previous commit. The tag separates commits from Merkle tree nodes. */
   DEMOS_PUBLIC int commit(uint8_t out[crypto_hash_sha512_BYTES],
                           const uint8_t in[crypto_hash_sha512_BYTES],
                           const uint8_t details[crypto_auth_hmacsha512_BYTES]);
@@ -154,29 +157,56 @@ extern "C"
                const uint8_t current_commit[crypto_hash_sha512_BYTES],
                const uint8_t proof[PROOF_LEN]);
 
-  DEMOS_PUBLIC int get_merkle_proof(
-      const unsigned int LEAVES_LEN,
-      const uint8_t leaves_hashed[LEAVES_LEN * crypto_hash_sha512_BYTES],
-      const uint8_t element_hash[crypto_hash_sha512_BYTES],
-      uint8_t proof[LEAVES_LEN * (crypto_hash_sha512_BYTES + 1)]);
-
-  DEMOS_PUBLIC int get_merkle_root(
-      const unsigned int LEAVES_LEN,
-      const uint8_t leaves_hashed[LEAVES_LEN * crypto_hash_sha512_BYTES],
-      uint8_t root[crypto_hash_sha512_BYTES]);
-
-  DEMOS_PUBLIC int get_merkle_root_from_proof(
-      const unsigned int PROOF_ARTIFACTS_LEN,
-      const uint8_t element_hash[crypto_hash_sha512_BYTES],
-      const uint8_t proof[PROOF_ARTIFACTS_LEN * (crypto_hash_sha512_BYTES + 1)],
-      uint8_t root[crypto_hash_sha512_BYTES]);
+  /* Merkle trees follow RFC 9162, section 2.1, with SHA-512: leaves are
+   * 64-byte values, a leaf hashes to SHA-512(0x00 || leaf), an interior node
+   * to SHA-512(0x01 || left || right), a tree of n > 1 leaves splits at the
+   * largest power of two below n, and the empty tree hashes to SHA-512("").
+   * An inclusion proof lists the 64-byte sibling hashes from the leaf level
+   * up; its length is fixed by the tree size and the leaf index, it has at
+   * most DEMOS_MERKLE_MAX_PROOF_BYTES bytes, and a single-leaf tree has an
+   * empty proof. A verifier must authenticate the tree size with the root.
+   *
+   * get_merkle_root returns 0, or -1 if LEAVES_LEN * 64 bytes cannot be
+   * addressed. leaves may be NULL when LEAVES_LEN is 0.
+   *
+   * get_merkle_proof returns the number of proof bytes written (a multiple
+   * of 64), or -1 if LEAF_INDEX >= LEAVES_LEN, -2 if LEAVES_LEN * 64 bytes
+   * cannot be addressed.
+   *
+   * get_merkle_root_from_proof returns 0 and writes root, or -1 if
+   * LEAF_INDEX >= LEAVES_LEN, -2 if PROOF_ARTIFACTS_LEN is not the proof
+   * length for that size and index.
+   *
+   * verify_merkle_proof returns 0 if leaf is leaf LEAF_INDEX of the tree of
+   * LEAVES_LEN leaves with this root, 1 if the proof leads to another root,
+   * -1 if LEAF_INDEX >= LEAVES_LEN, -2 if PROOF_ARTIFACTS_LEN is not the
+   * proof length for that size and index. */
+#define DEMOS_MERKLE_MAX_PROOF_BYTES (32 * crypto_hash_sha512_BYTES)
 
   DEMOS_PUBLIC int
-  verify_merkle_proof(const unsigned int PROOF_ARTIFACTS_LEN,
-                      const uint8_t element_hash[crypto_hash_sha512_BYTES],
-                      const uint8_t root[crypto_hash_sha512_BYTES],
-                      const uint8_t proof[PROOF_ARTIFACTS_LEN
-                                          * (crypto_hash_sha512_BYTES + 1)]);
+  get_merkle_root(const unsigned int LEAVES_LEN,
+                  const uint8_t leaves[LEAVES_LEN * crypto_hash_sha512_BYTES],
+                  uint8_t root[crypto_hash_sha512_BYTES]);
+
+  DEMOS_PUBLIC int
+  get_merkle_proof(const unsigned int LEAVES_LEN,
+                   const uint8_t leaves[LEAVES_LEN * crypto_hash_sha512_BYTES],
+                   const unsigned int LEAF_INDEX,
+                   uint8_t proof[DEMOS_MERKLE_MAX_PROOF_BYTES]);
+
+  DEMOS_PUBLIC int get_merkle_root_from_proof(
+      const unsigned int LEAVES_LEN, const unsigned int LEAF_INDEX,
+      const uint8_t leaf[crypto_hash_sha512_BYTES],
+      const unsigned int PROOF_ARTIFACTS_LEN,
+      const uint8_t proof[PROOF_ARTIFACTS_LEN * crypto_hash_sha512_BYTES],
+      uint8_t root[crypto_hash_sha512_BYTES]);
+
+  DEMOS_PUBLIC int verify_merkle_proof(
+      const unsigned int LEAVES_LEN, const unsigned int LEAF_INDEX,
+      const uint8_t leaf[crypto_hash_sha512_BYTES],
+      const uint8_t root[crypto_hash_sha512_BYTES],
+      const unsigned int PROOF_ARTIFACTS_LEN,
+      const uint8_t proof[PROOF_ARTIFACTS_LEN * crypto_hash_sha512_BYTES]);
 
   DEMOS_PUBLIC int split_secret(const unsigned int SHARES_LEN,
                                 const unsigned int THRESHOLD,

@@ -1,33 +1,34 @@
-#include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
+
+#include "../libsodium/src/libsodium/include/sodium/utils.h"
 
 #include "demos.h"
 
 /**
- * Receives commit details and previous commit and then
- * outputs the new commit
+ * The commit that follows the previous commit in, for the commit details of
+ * a new list of identities:
+ *   TH("demos/commit/v2", details || in)
+ * with TH(tag, m) = SHA-512(len(tag) || tag || m). The tag keeps commits out
+ * of the Merkle tree's leaf (0x00) and interior (0x01) domains, so no commit
+ * equals a tree node or the root of a two-leaf tree. generate_proof and
+ * verify_proof recompute the commit with this function.
+ *
+ * out may alias in or details. Returns 0.
  */
 int
 commit(uint8_t out[crypto_hash_sha512_BYTES],
        const uint8_t in[crypto_hash_sha512_BYTES],
        const uint8_t details[crypto_auth_hmacsha512_BYTES])
 {
-  uint8_t *concat_hashes
-      = (uint8_t *)malloc(sizeof(uint8_t[2 * crypto_hash_sha512_BYTES]));
-  if (concat_hashes == NULL) return -1;
+  crypto_hash_sha512_state state;
 
-  memcpy(concat_hashes, details, crypto_auth_hmacsha512_BYTES);
+  demos_tagged_hash_init(&state, DEMOS_COMMIT_TAG);
+  crypto_hash_sha512_update(&state, details, crypto_auth_hmacsha512_BYTES);
+  crypto_hash_sha512_update(&state, in, crypto_hash_sha512_BYTES);
+  crypto_hash_sha512_final(&state, out);
 
-  // The second leaf of the Merkle tree is the previous commit
-  memcpy(&concat_hashes[crypto_auth_hmacsha512_BYTES], in,
-         crypto_hash_sha512_BYTES);
-
-  // Use output_commitment is the hash of the concatenation
-  int res
-      = crypto_hash_sha512(out, concat_hashes, 2 * crypto_hash_sha512_BYTES);
-  free(concat_hashes);
-
-  if (res != 0) return -2;
+  sodium_memzero(&state, sizeof state);
 
   return 0;
 }
