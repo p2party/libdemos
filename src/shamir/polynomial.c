@@ -31,35 +31,19 @@ interpolate(const size_t SHARES_LEN, const uint8_t points[SHARES_LEN][2])
   return result;
 };
 
-unsigned int
-degree(const size_t THRESHOLD, const uint8_t coefficients[THRESHOLD])
-{
-  int i = THRESHOLD - 1;
-
-  do
-  {
-    if (coefficients[i] != 0) return i;
-  } while (--i > 0);
-
-  return 0;
-};
-
-// Compute y from x
+/* Compute y = c[0] + c[1] x + ... + c[T-1] x^(T-1) by Horner's rule over
+ * every coefficient. Zero high coefficients are evaluated like any other, so
+ * the work does not depend on the secret polynomial's degree. */
 unsigned int
 evaluate(const size_t THRESHOLD, const uint8_t coefficients[THRESHOLD],
          const unsigned int x)
 {
-  if (x == 0) return coefficients[0];
+  unsigned int y = 0;
 
-  const unsigned int d = degree(THRESHOLD, coefficients);
-
-  unsigned int y = coefficients[d];
-
-  int i = d - 1;
-  do
+  for (ptrdiff_t i = (ptrdiff_t)THRESHOLD - 1; i >= 0; i--)
   {
     y = add(multiply(y, x), coefficients[i]);
-  } while (--i >= 0);
+  }
 
   return y;
-};
+}
