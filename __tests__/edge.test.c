@@ -112,7 +112,13 @@ check_zero_lengths(void)
 }
 
 /* Requests whose output would not fit in UINT_MAX bytes are rejected before
- * any byte is read or written. 255 * (0x01010102 + 1) exceeds UINT_MAX. */
+ * any byte is read or written. 255 * (0x01010102 + 1) exceeds UINT_MAX.
+ * GCC compares the undersized buffers with the header's array sizes. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstringop-overread"
+#pragma GCC diagnostic ignored "-Wstringop-overflow"
+#endif
 static void
 check_size_limits(void)
 {
@@ -152,6 +158,9 @@ check_size_limits(void)
         res[0], res[1], res[2], res[3], res[4], res[5], res[6], res[7], res[8],
         res[9]);
 }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
 /* A share set with x = 0 or a repeated x cannot come from a split; restoring
  * it would divide by zero in GF(2^8). */

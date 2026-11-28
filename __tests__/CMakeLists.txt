@@ -63,7 +63,9 @@ if(NOT WIN32)
   if(DEMOS_SANITIZE)
     set_tests_properties(interposition PROPERTIES ENVIRONMENT "${DEMOS_SANITIZER_ENVIRONMENT}")
   endif()
-  if(Python3_Interpreter_FOUND)
+  # Sanitizer runtimes add symbols of their own, so the export list is
+  # checked in uninstrumented builds.
+  if(Python3_Interpreter_FOUND AND NOT DEMOS_SANITIZE)
     add_test(NAME exported_symbols
              COMMAND Python3::Interpreter ${PROJECT_SOURCE_DIR}/scripts/check-exported-symbols.py
                      $<TARGET_FILE:demos>)
