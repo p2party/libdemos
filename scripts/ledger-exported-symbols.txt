@@ -1,0 +1,7 @@
+# The functions the ledger's verifier library (libdemos_ledger) exports:
+# exactly the DEMOS_LEDGER_PUBLIC declarations of include/demos_ledger.h.
+# scripts/check-exported-symbols.py fails if the header, this list and a
+# built shared library disagree.
+demos_ledger_check_move
+demos_ledger_owner_v2
+demos_ledger_rules_digest

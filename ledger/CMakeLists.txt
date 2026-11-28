@@ -75,6 +75,7 @@ set_target_properties(demos-ledger PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED 
 target_compile_options(demos-ledger PRIVATE ${DEMOS_WARNING_FLAGS} ${DEMOS_FORTIFY_OPTIONS})
 
 if(BUILD_TESTING)
+  find_package(Threads REQUIRED)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
   if(DEMOS_SANITIZE)
     set(DEMOS_SANITIZER_ENVIRONMENT
@@ -90,8 +91,17 @@ if(BUILD_TESTING)
   target_link_libraries(ledger_vectors_generate PRIVATE demos_ledger_signer)
   add_executable(ledger_vectors_test test/vectors_test.c)
   target_link_libraries(ledger_vectors_test PRIVATE demos_ledger_static)
+  add_executable(ledger_move_test test/move_test.c)
+  target_link_libraries(ledger_move_test PRIVATE demos_ledger_signer)
+  target_compile_definitions(ledger_move_test PRIVATE
+                             DEMOS_LEDGER_VECTORS_FILE="${DEMOS_LEDGER_VECTORS}")
+  add_executable(ledger_sweep_test test/sweep_test.c)
+  target_link_libraries(ledger_sweep_test PRIVATE demos_ledger_signer)
+  add_executable(ledger_threads_test test/threads_test.c)
+  target_link_libraries(ledger_threads_test PRIVATE demos_ledger_signer Threads::Threads)
 
-  set(DEMOS_LEDGER_TEST_TARGETS demos_ledger_signer ledger_vectors_generate ledger_vectors_test)
+  set(DEMOS_LEDGER_TEST_TARGETS demos_ledger_signer ledger_vectors_generate ledger_vectors_test
+      ledger_move_test ledger_sweep_test ledger_threads_test)
   foreach(test_target IN LISTS DEMOS_LEDGER_TEST_TARGETS)
     set_target_properties(${test_target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
     target_compile_options(${test_target} PRIVATE ${DEMOS_WARNING_FLAGS} ${DEMOS_FORTIFY_OPTIONS})
@@ -110,10 +120,28 @@ if(BUILD_TESTING)
   add_test(NAME ledger_vectors_model
            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/vectors/model.py
                    ${DEMOS_LEDGER_VECTORS})
+  add_test(NAME ledger_move COMMAND ledger_move_test)
+  add_test(NAME ledger_bit_flips COMMAND ledger_sweep_test bit-flips)
+  add_test(NAME ledger_truncation COMMAND ledger_sweep_test truncation)
+  add_test(NAME ledger_threads COMMAND ledger_threads_test)
   add_test(NAME ledger_cli_rules COMMAND demos-ledger --rules)
   set_tests_properties(ledger_cli_rules PROPERTIES PASS_REGULAR_EXPRESSION "^[0-9a-f]+\n$")
   set(DEMOS_LEDGER_TESTS ledger_vectors_reproduce ledger_vectors ledger_vectors_provider_fault
-      ledger_vectors_model ledger_cli_rules)
+      ledger_vectors_model ledger_move ledger_bit_flips ledger_truncation ledger_threads
+      ledger_cli_rules)
+
+  # The shared library exports exactly the three API functions and imports
+  # no OpenSSL signing or key-generation function. Sanitizer runtimes add
+  # symbols of their own, so the check runs in uninstrumented builds.
+  if(NOT DEMOS_SANITIZE AND NOT WIN32)
+    add_test(NAME ledger_exported_symbols
+             COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check-exported-symbols.py
+                     $<TARGET_FILE:demos_ledger>
+                     --list ${PROJECT_SOURCE_DIR}/scripts/ledger-exported-symbols.txt
+                     --header ${PROJECT_SOURCE_DIR}/include/demos_ledger.h --macro DEMOS_LEDGER_PUBLIC
+                     --forbid-imports "^(EVP_PKEY_sign|EVP_DigestSign|EVP_PKEY_keygen|EVP_PKEY_generate|EVP_PKEY_Q_keygen|EVP_PKEY_fromdata|EVP_PKEY_new_raw_private_key|EVP_SignFinal)")
+    list(APPEND DEMOS_LEDGER_TESTS ledger_exported_symbols)
+  endif()
 
   set_tests_properties(${DEMOS_LEDGER_TESTS} PROPERTIES LABELS ledger)
   if(DEMOS_SANITIZE)
