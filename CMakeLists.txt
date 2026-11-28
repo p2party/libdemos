@@ -90,6 +90,13 @@ set(DEMOS_SODIUM_SOURCES
   libsodium/src/libsodium/crypto_pwhash/argon2/pwhash_argon2id.c
 )
 
+if(EMSCRIPTEN)
+  # Under Emscripten libsodium's randombytes.c uses its own JavaScript source
+  # and never the system one, so only that implementation is compiled.
+  list(REMOVE_ITEM DEMOS_SODIUM_SOURCES
+       libsodium/src/libsodium/randombytes/sysrandom/randombytes_sysrandom.c)
+endif()
+
 add_library(demos SHARED src/demos.c ${DEMOS_SODIUM_SOURCES})
 add_library(demos_static STATIC src/demos.c ${DEMOS_SODIUM_SOURCES})
 # demos_static_test is demos_static plus the test-only allocation fault
