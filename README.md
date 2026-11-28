@@ -76,6 +76,19 @@ Four libFuzzer harnesses cover ownership proofs, Merkle trees, Shamir sharing an
 
 A local coverage-guided fuzz test compiles the transfer verifier with AddressSanitizer and UndefinedBehaviorSanitizer and exercises both signature suites. [Run the fuzzer](ledger/README.md#fuzz-the-transfer-verifier)
 
+### Building for WebAssembly
+
+With Emscripten 7.0.1 activated, `emcmake cmake -S . -B build-wasm -DCMAKE_BUILD_TYPE=Release`, then `cmake --build build-wasm` and `ctest --test-dir build-wasm`, build the static libraries and run every suite under Node. Three checks do not apply to a single WebAssembly module and are not registered: the shared library's export list, the symbol interposition test (there is no shared library or dynamic symbol table), and the fuzz harnesses (libFuzzer is native only). Two checks are added: random bytes must come from libsodium's JavaScript source, and a program with every secure source removed must stop with `No secure random number generator found` before it produces a byte. The suites link with `-sNODERAWFS=1`, so they can read their vectors from the host, `-sALLOW_MEMORY_GROWTH=1`, because Argon2id needs 64 MiB, and `-sEXIT_RUNTIME=1`. CI runs the same build. [Test configuration](__tests__/CMakeLists.txt)
+
+A binding that compiles the sources with its own build should do the following:
+
+- Compile `src/demos.c` as one translation unit, together with the libsodium sources in `DEMOS_SODIUM_SOURCES` in [CMakeLists.txt](CMakeLists.txt). Leave out `randombytes_sysrandom.c`, which Emscripten never uses.
+- Define the macros this CMake prints as "libsodium configuration" for Emscripten (`CONFIGURED=1`, `NATIVE_LITTLE_ENDIAN=1` and the detected `HAVE_*`), and also `SODIUM_STATIC`, `DEMOS_STATIC`, `MINIMAL` and `SODIUM_LIBRARY_MINIMAL`.
+- Do not use `-pthread`.
+- Do not define any `randombytes_*` function: libsodium's `randombytes.c` provides the generator.
+- Provide at least 64 MiB of memory for Argon2id, or allow memory growth.
+- libsodium's source finds `crypto.getRandomValues` through `window` or `self`, and otherwise loads Node's `crypto` with `require`. An ES module running under Node has neither, so it must set `Module.getRandomValue` to a function that returns a uniformly random 32-bit unsigned integer from `crypto.getRandomValues` before its first call. Without one, every call that needs randomness throws.
+
 ## License
 
 The source code is licensed under the terms of the Affero General Public License version 3.0 (see [LICENSE](LICENSE)).

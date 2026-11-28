@@ -16,6 +16,7 @@ This release fixes the defects that a security audit found in the voting library
 - **The shared library exports only its 25 API functions.** It no longer exports libsodium or internal symbols, so programs that called libsodium through libdemos must link libsodium themselves. On Windows the DLL exports the API with `dllexport`; users of the static library define `DEMOS_STATIC`, which CMake does for `demos_static`. The unused `demos_test` library is gone. [API list](scripts/exported-symbols.txt)
 - `sign` and `verify` are declared with the `unsigned int` length that they always used.
 - **Build.** libsodium is compiled as configured: `cmake/SodiumConfigure.cmake` runs libsodium's own feature checks, so `sodium_malloc` is the guarded allocator. The build type alone decides optimisation and defaults to Release; `-Ofast`, `-ffast-math` and `-ffp-contract=fast` are gone, and no option leaks into programs that link the libraries. Other build systems compiling these sources need the XChaCha20-Poly1305 and HChaCha20 sources, `CONFIGURED=1` with the detected `HAVE_*` macros, `SODIUM_STATIC`, and `DEMOS_BUILDING` for a DLL.
+- **WebAssembly takes its random bytes from libsodium.** The library's own Emscripten `randombytes_random`, `randombytes_buf` and `randombytes` are gone. They clashed with libsodium's `randombytes.c`, which 0.3.0 needs for `randombytes_uniform` and `sodium_init`, so the Emscripten build failed to link. Under Emscripten every random byte now comes from libsodium's JavaScript source. That source uses `crypto.getRandomValues`, then Node's `crypto` module, or a `Module.getRandomValue` the embedder supplies. When none exists, the first call that needs randomness throws `No secure random number generator found`; it never falls back to weaker bytes. `emcmake cmake` builds the static libraries (there is no shared library for WebAssembly) and runs every suite under Node. [WebAssembly build](README.md#building-for-webassembly)
 
 ### Fixed
 
@@ -33,6 +34,7 @@ This release fixes the defects that a security audit found in the voting library
 - Known-answer vectors from an independent Python model of the tree and the commitment. [Vectors](__tests__/vectors)
 - Builds and tests under AddressSanitizer and UndefinedBehaviorSanitizer (`-DDEMOS_SANITIZE=ON`), allocation-failure and wiping tests, and checks of the shared library's exports and resistance to symbol interposition. CI runs all of them on Linux.
 - Four libFuzzer harnesses with seed corpora and a 20,000-run smoke test each in CI (`-DDEMOS_FUZZ=ON`). [Harnesses](fuzz)
+- A CI job builds the library with Emscripten 7.0.1, fails on any compiler or linker warning, and runs every suite under Node. That includes a check that a program with no secure random source stops instead of producing bytes.
 
 ## Native release 0.2.8
 
