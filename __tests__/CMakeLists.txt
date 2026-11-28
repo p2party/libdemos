@@ -17,11 +17,13 @@ foreach(suite IN LISTS DEMOS_TEST_SUITES)
 endforeach()
 
 # The Merkle and commitment vectors come from an independent Python model;
-# this test fails if the committed file and the model disagree.
+# this test fails if the committed file and the model disagree. The host's
+# interpreter is named by path: as a target, CMake would run it through the
+# cross-compiling emulator.
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
   add_test(NAME merkle_vectors
-           COMMAND Python3::Interpreter ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.py
+           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.py
                    --check ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.txt)
 endif()
 
@@ -54,8 +56,9 @@ endif()
 # The shared library exports exactly its API, and an application's own
 # verify or crypto_sign_ed25519_verify_detached cannot take the place of
 # libdemos's (see scripts/check-interposition.py). PE binds every import to
-# its DLL, so neither concern applies to Windows.
-if(NOT WIN32)
+# its DLL and Emscripten builds no shared library, so neither concern
+# applies to Windows or WebAssembly.
+if(TARGET demos AND NOT WIN32)
   add_executable(interposition_test ./interposition.test.c)
   target_link_libraries(interposition_test demos)
   set_target_properties(interposition_test PROPERTIES ENABLE_EXPORTS ON)
@@ -67,7 +70,39 @@ if(NOT WIN32)
   # checked in uninstrumented builds.
   if(Python3_Interpreter_FOUND AND NOT DEMOS_SANITIZE)
     add_test(NAME exported_symbols
-             COMMAND Python3::Interpreter ${PROJECT_SOURCE_DIR}/scripts/check-exported-symbols.py
+             COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check-exported-symbols.py
                      $<TARGET_FILE:demos>)
   endif()
+endif()
+
+if(EMSCRIPTEN)
+  # Under Emscripten the random bytes come from libsodium's JavaScript
+  # source. random_source checks that it is the one in use and that it
+  # works; no_random_source runs the same program with every secure source
+  # removed (no-random-source.js) and passes only if the program stops with
+  # libsodium's "No secure random number generator found" before any byte
+  # is produced.
+  add_executable(random_source_test ./random_source.test.c)
+  target_link_libraries(random_source_test demos_static)
+  add_test(NAME random_source COMMAND random_source_test)
+  set_tests_properties(random_source PROPERTIES TIMEOUT 60)
+  add_executable(no_random_source_test ./random_source.test.c)
+  target_link_libraries(no_random_source_test demos_static)
+  target_link_options(no_random_source_test PRIVATE
+                      "--pre-js=${CMAKE_CURRENT_SOURCE_DIR}/no-random-source.js")
+  add_test(NAME no_random_source COMMAND no_random_source_test)
+  set_tests_properties(no_random_source PROPERTIES
+                       PASS_REGULAR_EXPRESSION "No secure random number generator found"
+                       FAIL_REGULAR_EXPRESSION "random bytes were produced"
+                       TIMEOUT 60)
+
+  # Node runs every suite: they read their vectors from the host file system
+  # (NODERAWFS), Argon2id needs 64 MiB (memory growth), and the value main
+  # returns is the process's exit status (EXIT_RUNTIME).
+  foreach(test_target commit_test shamir_test crypto_test merkle_test edge_test
+                      faults_test init_test random_source_test
+                      no_random_source_test)
+    target_link_options(${test_target} PRIVATE
+                        -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sEXIT_RUNTIME=1)
+  endforeach()
 endif()
