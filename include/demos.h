@@ -157,10 +157,17 @@ extern "C"
                                 const uint8_t secret[SECRET_LEN],
                                 uint8_t shares[SHARES_LEN * (SECRET_LEN + 1)]);
 
+  /* coefficients holds one THRESHOLD-byte row per secret byte and must be
+   * exactly SECRET_LEN * THRESHOLD bytes. Byte 0 of each row is ignored (the
+   * secret byte takes its place); the other bytes are that byte's random
+   * coefficients. Returns 0, or -1 if THRESHOLD < 2, -2 if
+   * SHARES_LEN < THRESHOLD, -3 if SHARES_LEN > 255, -4 if COEFFICIENTS_LEN
+   * is not SECRET_LEN * THRESHOLD. */
   DEMOS_PUBLIC int split_secret_with_randomness(
       const unsigned int SHARES_LEN, const unsigned int THRESHOLD,
       const unsigned int SECRET_LEN, const uint8_t secret[SECRET_LEN],
-      uint8_t coefficients[SECRET_LEN * THRESHOLD],
+      const unsigned int COEFFICIENTS_LEN,
+      const uint8_t coefficients[COEFFICIENTS_LEN],
       uint8_t shares[SHARES_LEN * (SECRET_LEN + 1)]);
 
   DEMOS_PUBLIC int

@@ -119,26 +119,160 @@ check_threshold_two_shares_are_uniform(void)
   }
 }
 
+/* Reference arithmetic in GF(2^8) with the AES polynomial x^8+x^4+x^3+x+1,
+ * the field of the library's tables, written independently of them. */
+static uint8_t
+gf_multiply(uint8_t a, uint8_t b)
+{
+  uint8_t product = 0;
+  while (b != 0)
+  {
+    if (b & 1) product ^= a;
+    a = (uint8_t)((a << 1) ^ ((a & 0x80) ? 0x1b : 0));
+    b >>= 1;
+  }
+
+  return product;
+}
+
+static uint8_t
+reference_share(const unsigned int THRESHOLD, const uint8_t *row,
+                const uint8_t secret_byte, const uint8_t x)
+{
+  uint8_t y = 0;
+  for (unsigned int k = THRESHOLD; k-- > 0;)
+    y = gf_multiply(y, x) ^ (k == 0 ? secret_byte : row[k]);
+
+  return y;
+}
+
+/* split_secret_with_randomness must read row i of the SECRET_LEN * THRESHOLD
+ * coefficient buffer at offset i * THRESHOLD, for secrets longer than,
+ * as long as and shorter than the threshold. Every share byte is compared
+ * with an independent evaluation, every split restores, and the caller's
+ * coefficients are left unchanged. */
+static void
+check_with_randomness(const unsigned int SECRET_LEN,
+                      const unsigned int THRESHOLD)
+{
+  const unsigned int SHARES_LEN = THRESHOLD + 2;
+  const size_t SHARE_BYTES = SECRET_LEN + 1;
+  const unsigned int COEFFICIENTS_LEN = SECRET_LEN * THRESHOLD;
+  uint8_t *secret = malloc(SECRET_LEN);
+  uint8_t *restored = malloc(SECRET_LEN);
+  uint8_t *coefficients = malloc(COEFFICIENTS_LEN);
+  uint8_t *original = malloc(COEFFICIENTS_LEN);
+  uint8_t *shares = malloc(SHARES_LEN * SHARE_BYTES);
+  if (secret == NULL || restored == NULL || coefficients == NULL
+      || original == NULL || shares == NULL)
+  {
+    CHECK(0, "allocate buffers for %u bytes at threshold %u", SECRET_LEN,
+          THRESHOLD);
+    free(secret);
+    free(restored);
+    free(coefficients);
+    free(original);
+    free(shares);
+    return;
+  }
+
+  unsigned int split_errors = 0, wrong_shares = 0, wrong_restores = 0,
+               changed_coefficients = 0;
+  for (unsigned int run = 0; run < 200; run++)
+  {
+    random_bytes(SECRET_LEN, secret);
+    random_bytes(COEFFICIENTS_LEN, coefficients);
+    memcpy(original, coefficients, COEFFICIENTS_LEN);
+
+    if (split_secret_with_randomness(SHARES_LEN, THRESHOLD, SECRET_LEN, secret,
+                                     COEFFICIENTS_LEN, coefficients, shares)
+        != 0)
+    {
+      split_errors++;
+      continue;
+    }
+
+    if (memcmp(original, coefficients, COEFFICIENTS_LEN) != 0)
+      changed_coefficients++;
+
+    for (unsigned int j = 0; j < SHARES_LEN; j++)
+    {
+      if (shares[j * SHARE_BYTES + SECRET_LEN] != j + 1) wrong_shares++;
+      for (unsigned int i = 0; i < SECRET_LEN; i++)
+        if (shares[j * SHARE_BYTES + i]
+            != reference_share(THRESHOLD, &original[i * THRESHOLD], secret[i],
+                               (uint8_t)(j + 1)))
+          wrong_shares++;
+    }
+
+    if (restore_secret(THRESHOLD, SECRET_LEN, shares + 2 * SHARE_BYTES,
+                       restored)
+            != 0
+        || memcmp(restored, secret, SECRET_LEN) != 0)
+      wrong_restores++;
+  }
+
+  CHECK(split_errors == 0 && wrong_shares == 0 && wrong_restores == 0
+            && changed_coefficients == 0,
+        "with randomness, %u-byte secret at threshold %u: shares match an "
+        "independent evaluation of rows at stride THRESHOLD and restore "
+        "(errors %u, wrong share bytes %u, wrong restores %u, coefficient "
+        "buffers modified %u)",
+        SECRET_LEN, THRESHOLD, split_errors, wrong_shares, wrong_restores,
+        changed_coefficients);
+
+  /* A coefficient buffer of any other length is rejected with -4 and the
+   * shares are left untouched. */
+  memset(shares, 0xA5, SHARES_LEN * SHARE_BYTES);
+  const int shorter = split_secret_with_randomness(
+      SHARES_LEN, THRESHOLD, SECRET_LEN, secret, COEFFICIENTS_LEN - 1,
+      coefficients, shares);
+  const int longer = split_secret_with_randomness(
+      SHARES_LEN, THRESHOLD, SECRET_LEN, secret, COEFFICIENTS_LEN + 1,
+      coefficients, shares);
+  unsigned int written = 0;
+  for (size_t k = 0; k < SHARES_LEN * SHARE_BYTES; k++)
+    if (shares[k] != 0xA5) written++;
+
+  CHECK(shorter == -4 && longer == -4 && written == 0,
+        "with randomness, %u-byte secret at threshold %u: coefficient "
+        "buffers of %u and %u bytes are rejected with -4 (got %d and %d, %u "
+        "share bytes written)",
+        SECRET_LEN, THRESHOLD, COEFFICIENTS_LEN - 1, COEFFICIENTS_LEN + 1,
+        shorter, longer, written);
+
+  free(secret);
+  free(restored);
+  free(coefficients);
+  free(original);
+  free(shares);
+}
+
 /* With every random coefficient zero the polynomial is the constant secret,
  * so every share byte must equal the secret byte and restoring must return
- * the secret. Rows are SECRET_LEN == THRESHOLD bytes here. */
+ * the secret. */
 static void
-check_all_zero_coefficients(const unsigned int THRESHOLD)
+check_all_zero_coefficients(const unsigned int SECRET_LEN,
+                            const unsigned int THRESHOLD)
 {
-  const unsigned int SECRET_LEN = THRESHOLD, SHARES_LEN = THRESHOLD + 2;
-  uint8_t secret[8], restored[8], shares[16 * 9];
-  uint8_t *coefficients = calloc(SECRET_LEN * THRESHOLD, 1);
-  if (coefficients == NULL)
+  const unsigned int SHARES_LEN = THRESHOLD + 2;
+  const unsigned int COEFFICIENTS_LEN = SECRET_LEN * THRESHOLD;
+  uint8_t secret[SECRET_BYTES], restored[SECRET_BYTES];
+  uint8_t shares[(3 + 2) * (SECRET_BYTES + 1)];
+  uint8_t *coefficients = calloc(COEFFICIENTS_LEN, 1);
+  if (coefficients == NULL || SECRET_LEN > SECRET_BYTES || THRESHOLD > 3)
   {
     CHECK(0, "allocate coefficients");
+    free(coefficients);
     return;
   }
 
   for (unsigned int i = 0; i < SECRET_LEN; i++)
     secret[i] = (uint8_t)(0xA7 + 0x35 * i);
 
-  const int split = split_secret_with_randomness(
-      SHARES_LEN, THRESHOLD, SECRET_LEN, secret, coefficients, shares);
+  const int split
+      = split_secret_with_randomness(SHARES_LEN, THRESHOLD, SECRET_LEN, secret,
+                                     COEFFICIENTS_LEN, coefficients, shares);
 
   unsigned int differing = 0;
   for (unsigned int share = 0; share < SHARES_LEN; share++)
@@ -150,9 +284,9 @@ check_all_zero_coefficients(const unsigned int THRESHOLD)
 
   CHECK(split == 0 && differing == 0 && restore == 0
             && memcmp(restored, secret, SECRET_LEN) == 0,
-        "threshold %u with all-zero coefficients: every share equals the "
-        "secret (%u bytes differ) and restores exactly",
-        THRESHOLD, differing);
+        "%u-byte secret at threshold %u with all-zero coefficients: every "
+        "share equals the secret (%u bytes differ) and restores exactly",
+        SECRET_LEN, THRESHOLD, differing);
 
   free(coefficients);
 }
@@ -193,8 +327,15 @@ main(void)
   check_random_round_trips(2);
   check_random_round_trips(3);
   check_threshold_two_shares_are_uniform();
-  check_all_zero_coefficients(2);
-  check_all_zero_coefficients(3);
+  check_all_zero_coefficients(2, 2);
+  check_all_zero_coefficients(3, 3);
+  check_all_zero_coefficients(32, 2);
+  check_all_zero_coefficients(2, 3);
+  check_with_randomness(32, 2);
+  check_with_randomness(40, 3);
+  check_with_randomness(3, 3);
+  check_with_randomness(2, 5);
+  check_with_randomness(1, 7);
   check_large_threshold();
 
   return check_summary("Shamir");
