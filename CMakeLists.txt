@@ -188,8 +188,51 @@ endif()
 if(DEMOS_ELF)
   check_linker_flag(C "-Wl,-z,relro,-z,now" DEMOS_HAVE_RELRO_NOW)
 endif()
+
+# _FORTIFY_SOURCE makes the C library check the length of memcpy, memset and
+# similar calls against the size of the destination where the compiler
+# knows it; level 3 also uses sizes known only at run time. The highest
+# level that the compiler and the C library put into effect is probed:
+# glibc reports it as __USE_FORTIFY_LEVEL (level 3 needs glibc 2.34 and GCC
+# 12 or Clang 9) and Apple's libc as _USE_FORTIFY_LEVEL (at most 2). A C
+# library that reports neither gets none: musl and Emscripten's libc have
+# no fortified functions, and mingw-w64 has its own macro, which this probe
+# does not read. A probe that warns fails, which catches glibc's
+# "_FORTIFY_SOURCE > 2 is treated like 2" and a redefinition. -U first
+# drops a level that the compiler predefines, as Ubuntu's GCC does, so
+# there is no redefinition warning. Only optimised builds get it: the
+# checks need optimisation, and glibc warns without it. The tests build
+# with it too (see the fortify test).
+set(DEMOS_FORTIFY_LEVEL 0)
+set(DEMOS_FORTIFY_OPTIONS)
+foreach(level 3 2)
+  set(CMAKE_REQUIRED_FLAGS "-O2 -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=${level}")
+  check_c_source_compiles("
+#include <string.h>
+#if defined(__USE_FORTIFY_LEVEL)
+#  define DEMOS_LEVEL __USE_FORTIFY_LEVEL
+#elif defined(_USE_FORTIFY_LEVEL)
+#  define DEMOS_LEVEL _USE_FORTIFY_LEVEL
+#else
+#  error the C library has no fortified functions
+#endif
+#if DEMOS_LEVEL < ${level}
+#  error level ${level} is not in effect
+#endif
+int main(void) { return 0; }" DEMOS_HAVE_FORTIFY_SOURCE_${level} FAIL_REGEX "warning:")
+  unset(CMAKE_REQUIRED_FLAGS)
+  if(DEMOS_HAVE_FORTIFY_SOURCE_${level})
+    set(DEMOS_FORTIFY_LEVEL ${level})
+    set(DEMOS_FORTIFY_OPTIONS
+        "$<$<CONFIG:Release,RelWithDebInfo,MinSizeRel>:-U_FORTIFY_SOURCE;-D_FORTIFY_SOURCE=${level}>")
+    break()
+  endif()
+endforeach()
+message(STATUS "_FORTIFY_SOURCE level of optimised builds: ${DEMOS_FORTIFY_LEVEL}")
+
 foreach(library IN LISTS DEMOS_LIBRARIES)
   set_target_properties(${library} PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
+  target_compile_options(${library} PRIVATE ${DEMOS_FORTIFY_OPTIONS})
   target_compile_definitions(${library} PRIVATE
       ${DEMOS_SODIUM_DEFINITIONS}
       $<$<BOOL:${SODIUM_MINIMAL}>:MINIMAL>

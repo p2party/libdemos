@@ -130,9 +130,20 @@ if(EMSCRIPTEN)
   endforeach()
 endif()
 
+# _FORTIFY_SOURCE is in effect in optimised builds at the probed level: a
+# copy one byte past a buffer must stop in the C library's check. The
+# sanitizers report the overflow themselves, so the test runs without them.
+if(DEMOS_FORTIFY_LEVEL GREATER 0 AND NOT DEMOS_SANITIZE
+   AND CMAKE_BUILD_TYPE MATCHES "^(Release|RelWithDebInfo|MinSizeRel)$")
+  add_executable(fortify_test ./fortify.test.c)
+  target_compile_definitions(fortify_test PRIVATE DEMOS_FORTIFY_LEVEL=${DEMOS_FORTIFY_LEVEL})
+  add_test(NAME fortify COMMAND fortify_test)
+endif()
+
 # Every test program builds with the warnings of the project's own sources
-# (DEMOS_WARNING_FLAGS in the top-level CMakeLists.txt).
+# (DEMOS_WARNING_FLAGS in the top-level CMakeLists.txt) and, when
+# optimised, with the library's _FORTIFY_SOURCE level.
 get_property(DEMOS_TEST_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(test_target IN LISTS DEMOS_TEST_TARGETS)
-  target_compile_options(${test_target} PRIVATE ${DEMOS_WARNING_FLAGS})
+  target_compile_options(${test_target} PRIVATE ${DEMOS_WARNING_FLAGS} ${DEMOS_FORTIFY_OPTIONS})
 endforeach()
