@@ -16,21 +16,30 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The number of tests each build must run. Release also runs the
+        # The number of tests each build must run, including the
+        # constant_time test under valgrind. Release also runs the
         # _FORTIFY_SOURCE test, which needs an optimised build.
         include:
           - build: Debug
-            tests: 21
-          - build: Release
             tests: 22
+          - build: Release
+            tests: 23
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
           persist-credentials: false
+      - name: Install valgrind for the constant-time test
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends valgrind libc6-dbg
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.build }} -DDEMOS_WERROR=ON
+        run: |
+          set -o pipefail
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.build }} -DDEMOS_WERROR=ON | tee configure.log
+          grep -q "constant_time test: registered" configure.log \
+            || { echo "The constant_time test was not registered"; exit 1; }
       - name: Build
         run: cmake --build build --parallel 2
       - name: Run every suite
