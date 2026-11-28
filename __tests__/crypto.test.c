@@ -315,6 +315,30 @@ check_short_ciphertexts(const uint8_t *key, const uint8_t *sender_pk,
         wrong);
 }
 
+/* A forged ciphertext of the minimum length, a nonce and a tag of random
+ * bytes, would decrypt to nothing, so its output buffer may be NULL. It is
+ * rejected with the documented code, and wiping the empty output must not
+ * pass the NULL pointer on: glibc declares explicit_bzero's pointer
+ * non-null, so that call would be undefined behaviour, which the sanitizer
+ * build reports. */
+static void
+check_forged_empty_ciphertexts(const uint8_t *key, const uint8_t *sender_pk,
+                               const uint8_t *receiver_sk)
+{
+  uint8_t forged[OVERHEAD];
+  random_bytes(sizeof forged, forged);
+
+  const int symmetric
+      = decrypt_chachapoly_symmetric(sizeof forged, forged, key, 0, NULL, NULL);
+  const int asymmetric = decrypt_chachapoly_asymmetric(
+      sizeof forged, forged, sender_pk, receiver_sk, 0, NULL, NULL);
+
+  CHECK(symmetric == -2 && asymmetric == -7,
+        "a forged 40-byte ciphertext with a NULL output of 0 bytes is "
+        "rejected with -2 (symmetric, got %d) and -7 (asymmetric, got %d)",
+        symmetric, asymmetric);
+}
+
 int
 main(void)
 {
@@ -341,6 +365,7 @@ main(void)
   }
 
   check_short_ciphertexts(key, sender_pk, receiver_sk);
+  check_forged_empty_ciphertexts(key, sender_pk, receiver_sk);
 
   sodium_memzero(key, sizeof key);
   sodium_memzero(sender_sk, sizeof sender_sk);

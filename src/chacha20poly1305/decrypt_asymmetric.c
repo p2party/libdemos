@@ -74,7 +74,7 @@ decrypt_chachapoly_asymmetric(
           != 0
       || DECRYPTED_LEN != DATA_LEN)
   {
-    sodium_memzero(data, DATA_LEN);
+    demos_wipe(data, DATA_LEN);
     res = -7;
     goto done;
   }

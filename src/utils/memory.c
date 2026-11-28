@@ -66,9 +66,14 @@ demos_init(void)
   return sodium_init() < 0 ? -1 : 0;
 }
 
+/* Wipes size bytes at pointer. A buffer of zero bytes may be NULL, and is
+ * not passed on: glibc's explicit_bzero, which sodium_memzero calls there,
+ * declares its pointer non-null even for a length of 0. */
 static void
 demos_wipe(void *const pointer, const size_t size)
 {
+  if (size == 0) return;
+
   sodium_memzero(pointer, size);
 
 #ifdef DEMOS_TESTING

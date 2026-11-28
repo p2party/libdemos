@@ -26,7 +26,7 @@ decrypt_chachapoly_symmetric(
       ADDITIONAL_DATA_LEN, encrypted_data, key);
   if (decrypted != 0 || DECRYPTED_LEN != DATA_LEN)
   {
-    sodium_memzero(data, DATA_LEN);
+    demos_wipe(data, DATA_LEN);
 
     return -2;
   }
