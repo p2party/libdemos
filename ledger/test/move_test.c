@@ -24,8 +24,8 @@
  * to any constant, table or vector changes it; update it, and the README,
  * deliberately. */
 #define RULES_DIGEST_KAT                                                       \
-  "febde17590cd19e09f4ed5e20fa22be0fd701c1fb19e7443eb48355b076187ae"           \
-  "cb41e9e6b806f7a187ab6b5edf200068ff9fee3da9663fa9dbc7a57ee61da66c"
+  "7bed740eff0dd054c3d75fd2604eb9d24085348f8d6ba137ceac7de7ed6e72e4"           \
+  "997a6273ce56f7c76cc83587149a5216652166c5ddeab71b19974956e93b2a2d"
 
 static demos_ledger_test_key keys[DEMOS_LEDGER_SUITES + 1]
                                  [FIXTURE_KEYS_PER_SUITE];

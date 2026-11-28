@@ -115,8 +115,8 @@ Every code except −36 rejects the move. −36 is a fault of the host, and a ca
 `demos-ledger --rules` prints it, so two builds can be compared by one value, and the genesis pins it. The encoding is in the header. A test rebuilds it from the header's constants and also compares it with the recorded value. For this tree it is
 
 ```
-febde17590cd19e09f4ed5e20fa22be0fd701c1fb19e7443eb48355b076187ae
-cb41e9e6b806f7a187ab6b5edf200068ff9fee3da9663fa9dbc7a57ee61da66c
+7bed740eff0dd054c3d75fd2604eb9d24085348f8d6ba137ceac7de7ed6e72e4
+997a6273ce56f7c76cc83587149a5216652166c5ddeab71b19974956e93b2a2d
 ```
 
 ## Build and test

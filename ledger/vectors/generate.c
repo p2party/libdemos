@@ -428,6 +428,14 @@ make_vectors(void)
   v->wire[DEMOS_LEDGER_HEADER_BYTES + DEMOS_LEDGER_INPUT_FIXED_BYTES
           + DEMOS_LEDGER_ML_DSA_65_PUBLIC_KEY_BYTES] = 3;
 
+  /* Signed, so that only a decoder that masks the type's bits accepts it. */
+  simple(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 62);
+  b.body.outputs[0].type = DEMOS_LEDGER_OUTPUT_UNIT | 0x80;
+  sign_as(&b, "reject-output-type-high-bit",
+          "a signed TRANSFER whose first output has type 0x81, a unit's type "
+          "with the high bit set",
+          DEMOS_LEDGER_E_OUTPUT_TYPE);
+
   /* Duplicates and counts. */
   start(&b, 0);
   input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 32, COIN);
