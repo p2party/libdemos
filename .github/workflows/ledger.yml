@@ -1,0 +1,154 @@
+name: ledger
+
+on:
+  push:
+    branches: [master, 'fix/**', 'feat/**']
+    paths:
+      - 'include/**'
+      - 'ledger/**'
+      - 'src/**'
+      - 'libsodium'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - '__tests__/check.h'
+      - 'scripts/check-exported-symbols.py'
+      - 'scripts/ledger-exported-symbols.txt'
+      - '.github/workflows/ledger.yml'
+  pull_request:
+    branches: [master]
+    paths:
+      - 'include/**'
+      - 'ledger/**'
+      - 'src/**'
+      - 'libsodium'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - '__tests__/check.h'
+      - 'scripts/check-exported-symbols.py'
+      - 'scripts/ledger-exported-symbols.txt'
+      - '.github/workflows/ledger.yml'
+
+permissions:
+  contents: read
+
+# The move verifier needs OpenSSL 3.5 or later for ML-DSA and SLH-DSA.
+# Ubuntu 24.04, where the core jobs run, has OpenSSL 3.0, so the ledger runs
+# on Ubuntu 26.04, whose libssl-dev is OpenSSL 3.5; CMake stops unless it
+# finds 3.5 or later. Each job fails unless it ran the number of tests it
+# expects.
+jobs:
+  test:
+    name: Ledger tests (GCC, Release)
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install OpenSSL 3.5 and the build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libssl-dev cmake ninja-build python3
+      - name: Configure
+        run: |
+          set -o pipefail
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DDEMOS_WERROR=ON \
+                -DDEMOS_BUILD_LEDGER=ON | tee configure.log
+          grep -E "Ledger verifier: OpenSSL (3\.([5-9]|[1-9][0-9])|[4-9])" configure.log
+      - name: Build
+        run: cmake --build build --parallel 4
+      - name: Run the ledger tests
+        # 10 tests, with the export check of the shared library.
+        run: |
+          set -o pipefail
+          ctest --test-dir build -L ledger --output-on-failure --no-tests=error | tee ctest.log
+          grep -Eq "^100% tests passed(, 0 tests failed)? out of 10$" ctest.log \
+            || { echo "Expected 10 tests to run"; exit 1; }
+      - name: Print the rules digest
+        run: build/ledger/demos-ledger --rules
+
+  sanitizers:
+    name: Ledger tests (AddressSanitizer and UndefinedBehaviorSanitizer)
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install OpenSSL 3.5, Clang and the build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libssl-dev clang-21 libclang-rt-21-dev \
+            cmake ninja-build python3
+      - name: Configure with the sanitizers
+        run: >-
+          cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang-21 -DCMAKE_BUILD_TYPE=Debug
+          -DDEMOS_SANITIZE=ON -DDEMOS_WERROR=ON -DDEMOS_BUILD_LEDGER=ON
+      - name: Build
+        run: cmake --build build --parallel 4
+      - name: Run the ledger tests under the sanitizers
+        # 9 tests: the export check runs only without the sanitizers.
+        run: |
+          set -o pipefail
+          ctest --test-dir build -L ledger --output-on-failure --no-tests=error | tee ctest.log
+          grep -Eq "^100% tests passed(, 0 tests failed)? out of 9$" ctest.log \
+            || { echo "Expected 9 tests to run"; exit 1; }
+
+  threads:
+    name: Ledger threads under ThreadSanitizer
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install OpenSSL 3.5, Clang and the build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libssl-dev clang-21 libclang-rt-21-dev \
+            cmake ninja-build python3
+      - name: Configure with ThreadSanitizer
+        run: >-
+          cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang-21 -DCMAKE_BUILD_TYPE=Debug
+          -DDEMOS_WERROR=ON -DDEMOS_BUILD_LEDGER=ON -DCMAKE_C_FLAGS=-fsanitize=thread
+          -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=thread -DCMAKE_SHARED_LINKER_FLAGS=-fsanitize=thread
+      - name: Build
+        run: cmake --build build --parallel 4 --target ledger_threads_test
+      - name: Two threads, 10,000 checks each
+        run: |
+          set -o pipefail
+          TSAN_OPTIONS=halt_on_error=1 ctest --test-dir build -R '^ledger_threads$' \
+            --output-on-failure --no-tests=error | tee ctest.log
+          grep -Eq "^100% tests passed(, 0 tests failed)? out of 1$" ctest.log \
+            || { echo "Expected 1 test to run"; exit 1; }
+
+  fuzz:
+    name: Ledger fuzz smoke run
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install OpenSSL 3.5, Clang with libFuzzer and the build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libssl-dev clang-21 libclang-rt-21-dev \
+            cmake ninja-build python3
+      - name: Configure the harness
+        run: >-
+          cmake -S . -B build -G Ninja -DCMAKE_C_COMPILER=clang-21 -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DDEMOS_FUZZ=ON -DDEMOS_FUZZ_RUNS=20000 -DDEMOS_WERROR=ON -DDEMOS_BUILD_LEDGER=ON
+      - name: Build
+        run: cmake --build build --parallel 4 --target move_fuzz ledger_vectors_test
+      - name: Seed from the vectors, then run 20,000 inputs
+        # 2 tests: the seeds from the vectors, then the harness.
+        run: |
+          set -o pipefail
+          ctest --test-dir build -R '^fuzz_move' --output-on-failure --no-tests=error | tee ctest.log
+          grep -Eq "^100% tests passed(, 0 tests failed)? out of 2$" ctest.log \
+            || { echo "Expected 2 tests to run"; exit 1; }
