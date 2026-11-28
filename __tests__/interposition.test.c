@@ -13,7 +13,8 @@
 
 int
 verify(const unsigned int DATA_LEN, const uint8_t *data,
-       const uint8_t *public_key, const uint8_t *signature)
+       const uint8_t public_key[crypto_sign_ed25519_PUBLICKEYBYTES],
+       const uint8_t signature[crypto_sign_ed25519_BYTES])
 {
   (void)DATA_LEN;
   (void)data;

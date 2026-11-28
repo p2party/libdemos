@@ -1,4 +1,4 @@
-#include "fuzz.h"
+#include "expand.h"
 
 /* Merkle trees.
  * Mode 0 verifies arbitrary proofs: size (4) || index (4) || leaf (64) ||

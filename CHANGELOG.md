@@ -29,6 +29,7 @@ This release fixes the defects that a security audit found in the voting library
 - Every function that needs libsodium initialises it, and keys, chain keys, polynomials, shares and hash states are wiped on every return path.
 - Size calculations that could overflow 32 bits are checked before any byte is read.
 - The CodeQL workflow builds the project and uploads the Flawfinder results.
+- `include/demos.h` declared array parameters where the definitions take pointers, which GCC reported 38 times (`-Wvla-parameter`, `-Warray-parameter`). A buffer whose length is a parameter is now declared as a pointer, and the comment above the function gives its length.
 
 ### Added
 
@@ -36,6 +37,7 @@ This release fixes the defects that a security audit found in the voting library
 - Builds and tests under AddressSanitizer and UndefinedBehaviorSanitizer (`-DDEMOS_SANITIZE=ON`), allocation-failure and wiping tests, and checks of the shared library's exports and resistance to symbol interposition. CI runs all of them on Linux.
 - Four libFuzzer harnesses with seed corpora and a 20,000-run smoke test each in CI (`-DDEMOS_FUZZ=ON`). [Harnesses](fuzz)
 - A CI job builds the library with Emscripten 7.0.1, fails on any compiler or linker warning, and runs every suite under Node. That includes a check that a program with no secure random source stops instead of producing bytes.
+- The library's own sources, the tests and the fuzz harnesses build with `-Wall -Wextra` and further warnings, each where the compiler knows it; the vendored libsodium does not. They build without a warning with GCC 13, 15 and 16, Clang 18, 21 and 23, Apple Clang 21 and Emscripten 7.0.1. CI configures with `-DDEMOS_WERROR=ON`, so any warning fails it; a default build does not fail on a warning.
 
 ## Native release 0.2.8
 

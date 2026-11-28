@@ -1,4 +1,4 @@
-#include "fuzz.h"
+#include "expand.h"
 
 /* Shamir secret sharing.
  * Mode 0 restores arbitrary share sets (2 to 20 shares of 0 to 40 bytes);

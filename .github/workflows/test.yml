@@ -24,7 +24,7 @@ jobs:
           submodules: true
           persist-credentials: false
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.build }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.build }} -DDEMOS_WERROR=ON
       - name: Build
         run: cmake --build build --parallel 2
       - name: Run every suite
@@ -48,7 +48,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends clang-18 libclang-rt-18-dev
       - name: Configure with sanitizers
-        run: cmake -S . -B build -DCMAKE_C_COMPILER=clang-18 -DCMAKE_BUILD_TYPE=Debug -DDEMOS_SANITIZE=ON
+        run: >-
+          cmake -S . -B build -DCMAKE_C_COMPILER=clang-18 -DCMAKE_BUILD_TYPE=Debug -DDEMOS_SANITIZE=ON
+          -DDEMOS_WERROR=ON
       - name: Build
         run: cmake --build build --parallel 2
       - name: Run every suite under the sanitizers
@@ -70,7 +72,7 @@ jobs:
       - name: Configure the harnesses
         run: >-
           cmake -S . -B build -DCMAKE_C_COMPILER=clang-18 -DCMAKE_BUILD_TYPE=RelWithDebInfo
-          -DDEMOS_FUZZ=ON -DDEMOS_FUZZ_RUNS=20000
+          -DDEMOS_FUZZ=ON -DDEMOS_FUZZ_RUNS=20000 -DDEMOS_WERROR=ON
       - name: Build
         run: cmake --build build --parallel 2 --target proof_fuzz merkle_fuzz shamir_fuzz decrypt_fuzz
       - name: Run each harness 20,000 times from its seed corpus
@@ -99,7 +101,7 @@ jobs:
       - name: Configure and build without warnings
         run: |
           source ./emsdk/emsdk_env.sh
-          emcmake cmake -S . -B build-wasm -DCMAKE_BUILD_TYPE=Release > configure.log 2>&1 || { cat configure.log; exit 1; }
+          emcmake cmake -S . -B build-wasm -DCMAKE_BUILD_TYPE=Release -DDEMOS_WERROR=ON > configure.log 2>&1 || { cat configure.log; exit 1; }
           cmake --build build-wasm --parallel 2 > build.log 2>&1 || { cat configure.log build.log; exit 1; }
           cat configure.log build.log
           if grep -inE "warning" configure.log build.log; then

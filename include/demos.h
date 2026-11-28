@@ -43,25 +43,31 @@ extern "C"
    * function that needs libsodium's generator, guarded allocator or Argon2
    * initialises libsodium first and reports a failure to do so. Buffers of
    * zero length may be NULL. Lengths are unsigned int; a request whose
-   * output would not fit in UINT_MAX bytes is rejected. */
+   * output would not fit in UINT_MAX bytes is rejected.
+   *
+   * A buffer whose length is a parameter is declared as a pointer, and the
+   * comment above each function gives its length. A buffer of fixed length
+   * is declared as an array of that length. */
 
-  /* Returns 0, or -1 if libsodium cannot be initialised. */
-  DEMOS_PUBLIC int random_bytes(const unsigned int SIZE, uint8_t array[SIZE]);
+  /* Writes SIZE random bytes to array. Returns 0, or -1 if libsodium cannot
+   * be initialised. */
+  DEMOS_PUBLIC int random_bytes(const unsigned int SIZE, uint8_t *array);
 
   /* Writes a uniform random integer in [MIN, MAX) to number. Returns 0, -1
    * if MIN >= MAX, -2 if libsodium cannot be initialised. */
   DEMOS_PUBLIC int random_number_in_range(const int MIN, const int MAX,
                                           int *number);
 
-  DEMOS_PUBLIC int sha512(const unsigned int DATA_LEN,
-                          const uint8_t data[DATA_LEN],
+  /* Hashes the DATA_LEN bytes of data. Returns 0. */
+  DEMOS_PUBLIC int sha512(const unsigned int DATA_LEN, const uint8_t *data,
                           uint8_t hash[crypto_hash_sha512_BYTES]);
 
-  /* Argon2id with the interactive limits. Returns 0, -1 if libsodium cannot
-   * be initialised, -2 if Argon2id fails. */
+  /* Argon2id with the interactive limits over the MNEMONIC_LEN characters
+   * of mnemonic. Returns 0, -1 if libsodium cannot be initialised, -2 if
+   * Argon2id fails. */
   DEMOS_PUBLIC int argon2(const unsigned int MNEMONIC_LEN,
                           uint8_t seed[crypto_sign_ed25519_SEEDBYTES],
-                          const char mnemonic[MNEMONIC_LEN],
+                          const char *mnemonic,
                           const uint8_t salt[crypto_pwhash_argon2id_SALTBYTES]);
 
   /* Returns 0, or -1 if libsodium cannot be initialised. */
@@ -78,13 +84,15 @@ extern "C"
       uint8_t public_key[crypto_sign_ed25519_PUBLICKEYBYTES],
       const uint8_t secret_key[crypto_sign_ed25519_SECRETKEYBYTES]);
 
+  /* sign and verify an Ed25519 signature over the DATA_LEN bytes of data;
+   * verify returns 0 if the signature is valid. */
   DEMOS_PUBLIC int
-  sign(const unsigned int DATA_LEN, const uint8_t data[DATA_LEN],
+  sign(const unsigned int DATA_LEN, const uint8_t *data,
        const uint8_t secret_key[crypto_sign_ed25519_SECRETKEYBYTES],
        uint8_t signature[crypto_sign_ed25519_BYTES]);
 
   DEMOS_PUBLIC int
-  verify(const unsigned int DATA_LEN, const uint8_t data[DATA_LEN],
+  verify(const unsigned int DATA_LEN, const uint8_t *data,
          const uint8_t public_key[crypto_sign_ed25519_PUBLICKEYBYTES],
          const uint8_t signature[crypto_sign_ed25519_BYTES]);
 
@@ -93,6 +101,11 @@ extern "C"
    * encrypted holds DATA_LEN + 40 bytes and a decrypted message has
    * ENCRYPTED_LEN - 40 bytes. Each encryption draws a fresh random nonce
    * straight into the output. Outputs must not overlap inputs.
+   *
+   * data holds DATA_LEN bytes when it is encrypted and ENCRYPTED_LEN - 40
+   * when it receives a decryption; encrypted and encrypted_data hold
+   * DATA_LEN + 40 and ENCRYPTED_LEN bytes; additional_data holds
+   * ADDITIONAL_DATA_LEN bytes.
    *
    * The asymmetric functions convert the Ed25519 keys to X25519 and derive
    * the key with crypto_kx (sender as server, receiver as client); the key
@@ -118,60 +131,51 @@ extern "C"
    * decrypt_chachapoly_symmetric returns 0, or -1 if ENCRYPTED_LEN < 40, -2
    * if the tag does not authenticate (data is wiped). */
   DEMOS_PUBLIC int encrypt_chachapoly_asymmetric(
-      const unsigned int DATA_LEN, const uint8_t data[DATA_LEN],
+      const unsigned int DATA_LEN, const uint8_t *data,
       const uint8_t receiver_public_key[crypto_sign_ed25519_PUBLICKEYBYTES],
       const uint8_t sender_secret_key[crypto_sign_ed25519_SECRETKEYBYTES],
-      const unsigned int ADDITIONAL_DATA_LEN,
-      const uint8_t additional_data[ADDITIONAL_DATA_LEN],
-      uint8_t encrypted[crypto_aead_xchacha20poly1305_ietf_NPUBBYTES + DATA_LEN
-                        + crypto_aead_xchacha20poly1305_ietf_ABYTES]);
+      const unsigned int ADDITIONAL_DATA_LEN, const uint8_t *additional_data,
+      uint8_t *encrypted);
 
   DEMOS_PUBLIC int decrypt_chachapoly_asymmetric(
-      const unsigned int ENCRYPTED_LEN,
-      const uint8_t encrypted_data[ENCRYPTED_LEN],
+      const unsigned int ENCRYPTED_LEN, const uint8_t *encrypted_data,
       const uint8_t sender_public_key[crypto_sign_ed25519_PUBLICKEYBYTES],
       const uint8_t receiver_secret_key[crypto_sign_ed25519_SECRETKEYBYTES],
-      const unsigned int ADDITIONAL_DATA_LEN,
-      const uint8_t additional_data[ADDITIONAL_DATA_LEN],
-      uint8_t data[ENCRYPTED_LEN - crypto_aead_xchacha20poly1305_ietf_NPUBBYTES
-                   - crypto_aead_xchacha20poly1305_ietf_ABYTES]);
+      const unsigned int ADDITIONAL_DATA_LEN, const uint8_t *additional_data,
+      uint8_t *data);
 
   DEMOS_PUBLIC
   int encrypt_chachapoly_symmetric(
-      const unsigned int DATA_LEN, const uint8_t data[DATA_LEN],
+      const unsigned int DATA_LEN, const uint8_t *data,
       const uint8_t key[crypto_aead_xchacha20poly1305_ietf_KEYBYTES],
-      const unsigned int ADDITIONAL_DATA_LEN,
-      const uint8_t additional_data[ADDITIONAL_DATA_LEN],
-      uint8_t encrypted[crypto_aead_xchacha20poly1305_ietf_NPUBBYTES + DATA_LEN
-                        + crypto_aead_xchacha20poly1305_ietf_ABYTES]);
+      const unsigned int ADDITIONAL_DATA_LEN, const uint8_t *additional_data,
+      uint8_t *encrypted);
 
   DEMOS_PUBLIC
   int decrypt_chachapoly_symmetric(
-      const unsigned int ENCRYPTED_LEN,
-      const uint8_t encrypted_data[ENCRYPTED_LEN],
+      const unsigned int ENCRYPTED_LEN, const uint8_t *encrypted_data,
       const uint8_t key[crypto_aead_xchacha20poly1305_ietf_KEYBYTES],
-      const unsigned int ADDITIONAL_DATA_LEN,
-      const uint8_t additional_data[ADDITIONAL_DATA_LEN],
-      uint8_t data[ENCRYPTED_LEN - crypto_aead_xchacha20poly1305_ietf_NPUBBYTES
-                   - crypto_aead_xchacha20poly1305_ietf_ABYTES]);
+      const unsigned int ADDITIONAL_DATA_LEN, const uint8_t *additional_data,
+      uint8_t *data);
 
-  /* generate_identities returns 0, or -1 if IDENTITIES_LEN is 0 or above
+  /* nonces holds IDENTITIES_LEN * crypto_auth_hmacsha512_KEYBYTES bytes,
+   * public_keys IDENTITIES_LEN * crypto_sign_ed25519_PUBLICKEYBYTES and
+   * secret_keys IDENTITIES_LEN * crypto_sign_ed25519_SECRETKEYBYTES, one
+   * identity after the other in ladder order.
+   *
+   * generate_identities returns 0, or -1 if IDENTITIES_LEN is 0 or above
    * DEMOS_PROOF_MAX_IDENTITIES, -2 if libsodium cannot be initialised, -3 if
    * a key pair cannot be generated (nonces and secret keys are then wiped).
    * generate_commit_details returns 0, or -1 if IDENTITIES_LEN is 0, -2 if
    * it is above DEMOS_PROOF_MAX_IDENTITIES. commit returns 0. */
-  DEMOS_PUBLIC int generate_identities(
-      const unsigned int IDENTITIES_LEN,
-      uint8_t nonces[IDENTITIES_LEN * crypto_auth_hmacsha512_KEYBYTES],
-      uint8_t public_keys[IDENTITIES_LEN * crypto_sign_ed25519_PUBLICKEYBYTES],
-      uint8_t secret_keys[IDENTITIES_LEN * crypto_sign_ed25519_SECRETKEYBYTES]);
+  DEMOS_PUBLIC int generate_identities(const unsigned int IDENTITIES_LEN,
+                                       uint8_t *nonces, uint8_t *public_keys,
+                                       uint8_t *secret_keys);
 
-  DEMOS_PUBLIC int generate_commit_details(
-      const unsigned int IDENTITIES_LEN,
-      const uint8_t nonces[IDENTITIES_LEN * crypto_auth_hmacsha512_KEYBYTES],
-      const uint8_t
-          public_keys[IDENTITIES_LEN * crypto_sign_ed25519_PUBLICKEYBYTES],
-      uint8_t commit_details[crypto_auth_hmacsha512_BYTES]);
+  DEMOS_PUBLIC int
+  generate_commit_details(const unsigned int IDENTITIES_LEN,
+                          const uint8_t *nonces, const uint8_t *public_keys,
+                          uint8_t commit_details[crypto_auth_hmacsha512_BYTES]);
 
   /* commit = TH("demos/commit/v2", details || in), where
    * TH(tag, m) = SHA-512(len(tag) as one byte || tag || m) and in is the
@@ -205,6 +209,10 @@ extern "C"
    * hash of what the proof authorises (for example the outputs of a
    * transition). An expiry of 0 is invalid: every proof expires. Only suite
    * 1, Ed25519, exists; the suite byte is on the wire for later suites.
+   *
+   * generate_proof takes the receiver's IDENTITIES_LEN identities (nonces
+   * and public keys as for generate_commit_details) and writes PROOF_LEN
+   * bytes to proof; verify_proof reads PROOF_LEN bytes of proof.
    *
    * generate_proof returns 0, or -1 if IDENTITIES_LEN is 0 or above
    * DEMOS_PROOF_MAX_IDENTITIES, -2 if expiry is 0, -3 if PROOF_LEN is not a
@@ -241,11 +249,9 @@ extern "C"
       const uint8_t action[DEMOS_PROOF_ACTION_BYTES], const uint64_t expiry,
       const uint8_t current_commit[crypto_hash_sha512_BYTES],
       const uint8_t previous_commit[crypto_hash_sha512_BYTES],
-      const uint8_t nonces[IDENTITIES_LEN * crypto_auth_hmacsha512_KEYBYTES],
-      const uint8_t
-          public_keys[IDENTITIES_LEN * crypto_sign_ed25519_PUBLICKEYBYTES],
+      const uint8_t *nonces, const uint8_t *public_keys,
       const uint8_t secret_key[crypto_sign_ed25519_SECRETKEYBYTES],
-      uint8_t proof[PROOF_LEN]);
+      uint8_t *proof);
 
   DEMOS_PUBLIC int
   verify_proof(const unsigned int PROOF_LEN,
@@ -253,7 +259,7 @@ extern "C"
                const uint8_t action[DEMOS_PROOF_ACTION_BYTES],
                const uint64_t now,
                const uint8_t current_commit[crypto_hash_sha512_BYTES],
-               const uint8_t proof[PROOF_LEN]);
+               const uint8_t *proof);
 
   /* Merkle trees follow RFC 9162, section 2.1, with SHA-512: leaves are
    * 64-byte values, a leaf hashes to SHA-512(0x00 || leaf), an interior node
@@ -263,6 +269,10 @@ extern "C"
    * up; its length is fixed by the tree size and the leaf index, it has at
    * most DEMOS_MERKLE_MAX_PROOF_BYTES bytes, and a single-leaf tree has an
    * empty proof. A verifier must authenticate the tree size with the root.
+   *
+   * leaves holds LEAVES_LEN * 64 bytes. get_merkle_proof writes to a proof
+   * buffer of DEMOS_MERKLE_MAX_PROOF_BYTES bytes; the other functions read
+   * PROOF_ARTIFACTS_LEN * 64 bytes of proof.
    *
    * get_merkle_root returns 0, or -1 if LEAVES_LEN is above
    * DEMOS_MERKLE_MAX_LEAVES (UINT_MAX / 64: the leaves must fit in UINT_MAX
@@ -283,33 +293,31 @@ extern "C"
 #define DEMOS_MERKLE_MAX_LEAVES (0xFFFFFFFFu / crypto_hash_sha512_BYTES)
 #define DEMOS_MERKLE_MAX_PROOF_BYTES (32 * crypto_hash_sha512_BYTES)
 
-  DEMOS_PUBLIC int
-  get_merkle_root(const unsigned int LEAVES_LEN,
-                  const uint8_t leaves[LEAVES_LEN * crypto_hash_sha512_BYTES],
-                  uint8_t root[crypto_hash_sha512_BYTES]);
+  DEMOS_PUBLIC int get_merkle_root(const unsigned int LEAVES_LEN,
+                                   const uint8_t *leaves,
+                                   uint8_t root[crypto_hash_sha512_BYTES]);
 
-  DEMOS_PUBLIC int
-  get_merkle_proof(const unsigned int LEAVES_LEN,
-                   const uint8_t leaves[LEAVES_LEN * crypto_hash_sha512_BYTES],
-                   const unsigned int LEAF_INDEX,
-                   uint8_t proof[DEMOS_MERKLE_MAX_PROOF_BYTES]);
+  DEMOS_PUBLIC int get_merkle_proof(const unsigned int LEAVES_LEN,
+                                    const uint8_t *leaves,
+                                    const unsigned int LEAF_INDEX,
+                                    uint8_t *proof);
 
   DEMOS_PUBLIC int get_merkle_root_from_proof(
       const unsigned int LEAVES_LEN, const unsigned int LEAF_INDEX,
       const uint8_t leaf[crypto_hash_sha512_BYTES],
-      const unsigned int PROOF_ARTIFACTS_LEN,
-      const uint8_t proof[PROOF_ARTIFACTS_LEN * crypto_hash_sha512_BYTES],
+      const unsigned int PROOF_ARTIFACTS_LEN, const uint8_t *proof,
       uint8_t root[crypto_hash_sha512_BYTES]);
 
   DEMOS_PUBLIC int verify_merkle_proof(
       const unsigned int LEAVES_LEN, const unsigned int LEAF_INDEX,
       const uint8_t leaf[crypto_hash_sha512_BYTES],
       const uint8_t root[crypto_hash_sha512_BYTES],
-      const unsigned int PROOF_ARTIFACTS_LEN,
-      const uint8_t proof[PROOF_ARTIFACTS_LEN * crypto_hash_sha512_BYTES]);
+      const unsigned int PROOF_ARTIFACTS_LEN, const uint8_t *proof);
 
   /* Shamir secret sharing over GF(2^8), one polynomial per secret byte.
    * A share is SECRET_LEN bytes followed by its x coordinate (1 to 255).
+   * secret holds SECRET_LEN bytes and shares holds SHARES_LEN shares,
+   * SHARES_LEN * (SECRET_LEN + 1) bytes.
    *
    * split_secret returns 0, or -1 if THRESHOLD < 2, -2 if
    * SHARES_LEN < THRESHOLD, -3 if SHARES_LEN > 255, -4 if
@@ -323,8 +331,7 @@ extern "C"
   DEMOS_PUBLIC int split_secret(const unsigned int SHARES_LEN,
                                 const unsigned int THRESHOLD,
                                 const unsigned int SECRET_LEN,
-                                const uint8_t secret[SECRET_LEN],
-                                uint8_t shares[SHARES_LEN * (SECRET_LEN + 1)]);
+                                const uint8_t *secret, uint8_t *shares);
 
   /* coefficients holds one THRESHOLD-byte row per secret byte and must be
    * exactly SECRET_LEN * THRESHOLD bytes. Byte 0 of each row is ignored (the
@@ -335,15 +342,13 @@ extern "C"
    * exceeds UINT_MAX. */
   DEMOS_PUBLIC int split_secret_with_randomness(
       const unsigned int SHARES_LEN, const unsigned int THRESHOLD,
-      const unsigned int SECRET_LEN, const uint8_t secret[SECRET_LEN],
-      const unsigned int COEFFICIENTS_LEN,
-      const uint8_t coefficients[COEFFICIENTS_LEN],
-      uint8_t shares[SHARES_LEN * (SECRET_LEN + 1)]);
+      const unsigned int SECRET_LEN, const uint8_t *secret,
+      const unsigned int COEFFICIENTS_LEN, const uint8_t *coefficients,
+      uint8_t *shares);
 
-  DEMOS_PUBLIC int
-  restore_secret(const unsigned int SHARES_LEN, const unsigned int SECRET_LEN,
-                 const uint8_t shares[SHARES_LEN * (SECRET_LEN + 1)],
-                 uint8_t secret[SECRET_LEN]);
+  DEMOS_PUBLIC int restore_secret(const unsigned int SHARES_LEN,
+                                  const unsigned int SECRET_LEN,
+                                  const uint8_t *shares, uint8_t *secret);
 
 #ifdef __cplusplus
 }

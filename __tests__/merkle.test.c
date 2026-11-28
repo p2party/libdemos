@@ -16,6 +16,23 @@ enum
   MAX_LEAVES = 128
 };
 
+/* Decodes 2 * out_len hex digits, which must end the token. */
+static int
+hex_decode(const char *hex, uint8_t *out, size_t out_len)
+{
+  for (size_t i = 0; i < out_len; i++)
+  {
+    unsigned int byte;
+    if (sscanf(&hex[2 * i], "%2x", &byte) != 1) return -1;
+    out[i] = (uint8_t)byte;
+  }
+
+  return hex[2 * out_len] == '\0' || hex[2 * out_len] == ' '
+                 || hex[2 * out_len] == '\n' || hex[2 * out_len] == '\r'
+             ? 0
+             : -1;
+}
+
 /* Leaf i of every test tree: SHA-512 of i as four big-endian bytes, as in
  * vectors/merkle.py. */
 static void

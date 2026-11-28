@@ -106,6 +106,31 @@ if(DEMOS_HAVE_WUNSEQUENCED_VOLATILE)
                               PROPERTIES COMPILE_OPTIONS -Wno-unsequenced-volatile)
 endif()
 
+# The project's own sources (src/demos.c, the tests and the fuzz harnesses)
+# build with these warnings, each where the compiler knows it; the vendored
+# libsodium sources do not. CI also passes -DDEMOS_WERROR=ON, so that any
+# warning fails it. The default build does not fail on a warning, because a
+# user's compiler may know warnings that these sources were never built
+# with.
+option(DEMOS_WERROR "Fail the build on any warning in the project's own sources" OFF)
+set(DEMOS_WARNING_FLAGS)
+foreach(flag -Wall -Wextra -Wshadow -Wformat=2 -Wundef -Wstrict-prototypes
+             -Wmissing-prototypes -Wpointer-arith -Wcast-qual -Wimplicit-fallthrough
+             -Wduplicated-cond -Wlogical-op -Wjump-misses-init -Wcomma
+             -Wconditional-uninitialized -Wloop-analysis)
+  string(MAKE_C_IDENTIFIER "DEMOS_HAVE${flag}" known)
+  check_c_compiler_flag(${flag} ${known})
+  if(${known})
+    list(APPEND DEMOS_WARNING_FLAGS ${flag})
+  endif()
+endforeach()
+if(DEMOS_WERROR)
+  list(APPEND DEMOS_WARNING_FLAGS -Werror)
+endif()
+# The status line avoids the word the WebAssembly CI job searches for.
+message(STATUS "Diagnostics for the project's own sources: ${DEMOS_WARNING_FLAGS}")
+set_source_files_properties(src/demos.c PROPERTIES COMPILE_OPTIONS "${DEMOS_WARNING_FLAGS}")
+
 # A WebAssembly binding links one module and has no dynamic symbol table, so
 # Emscripten builds only the static libraries.
 if(NOT EMSCRIPTEN)

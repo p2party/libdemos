@@ -112,18 +112,16 @@ check_zero_lengths(void)
 }
 
 /* Requests whose output would not fit in UINT_MAX bytes are rejected before
- * any byte is read or written. 255 * (0x01010102 + 1) exceeds UINT_MAX.
- * GCC compares the undersized buffers with the header's array sizes. */
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wstringop-overread"
-#pragma GCC diagnostic ignored "-Wstringop-overflow"
-#endif
+ * any byte is read or written. 255 * (0x01010102 + 1) exceeds UINT_MAX. */
 static void
 check_size_limits(void)
 {
   uint8_t tiny[4] = { 0 }, root[crypto_hash_sha512_BYTES],
           proof[DEMOS_MERKLE_MAX_PROOF_BYTES];
+  /* Buffers of fixed length have it; those whose length is a parameter
+   * are tiny. */
+  uint8_t domain[DEMOS_PROOF_DOMAIN_BYTES] = { 0 },
+          action[DEMOS_PROOF_ACTION_BYTES] = { 0 };
   uint8_t key[crypto_aead_xchacha20poly1305_ietf_KEYBYTES] = { 0 };
   uint8_t pk[crypto_sign_ed25519_PUBLICKEYBYTES],
       sk[crypto_sign_ed25519_SECRETKEYBYTES];
@@ -146,7 +144,7 @@ check_size_limits(void)
   res[8] = encrypt_chachapoly_asymmetric(UINT_MAX - 39, tiny, pk, sk, 0, NULL,
                                          tiny);
   res[9] = generate_proof(DEMOS_PROOF_LEN(1), DEMOS_PROOF_MAX_IDENTITIES + 1,
-                          tiny, tiny, 1, root, root, tiny, tiny, sk, tiny);
+                          domain, action, 1, root, root, tiny, tiny, sk, tiny);
 
   CHECK(res[0] == -4 && res[1] == -5 && res[2] == -3 && res[3] == -1
             && res[4] == -2 && res[5] == -1 && res[6] == -2 && res[7] == -1
@@ -158,9 +156,6 @@ check_size_limits(void)
         res[0], res[1], res[2], res[3], res[4], res[5], res[6], res[7], res[8],
         res[9]);
 }
-#if defined(__GNUC__) && !defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
 
 /* A share set with x = 0 or a repeated x cannot come from a split; restoring
  * it would divide by zero in GF(2^8). */

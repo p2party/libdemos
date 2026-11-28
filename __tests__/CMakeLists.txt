@@ -129,3 +129,10 @@ if(EMSCRIPTEN)
                         -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sEXIT_RUNTIME=1)
   endforeach()
 endif()
+
+# Every test program builds with the warnings of the project's own sources
+# (DEMOS_WARNING_FLAGS in the top-level CMakeLists.txt).
+get_property(DEMOS_TEST_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(test_target IN LISTS DEMOS_TEST_TARGETS)
+  target_compile_options(${test_target} PRIVATE ${DEMOS_WARNING_FLAGS})
+endforeach()

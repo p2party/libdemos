@@ -21,3 +21,8 @@ endforeach()
 # Regenerates the seed corpora: fuzz_seeds <directory>.
 add_executable(fuzz_seeds seeds.c)
 target_link_libraries(fuzz_seeds demos_static)
+
+# The harnesses build with the warnings of the project's own sources.
+foreach(fuzz_target proof_fuzz merkle_fuzz shamir_fuzz decrypt_fuzz fuzz_seeds)
+  target_compile_options(${fuzz_target} PRIVATE ${DEMOS_WARNING_FLAGS})
+endforeach()

@@ -21,6 +21,8 @@
  * failure path and see that secrets are cleared on it. */
 
 #ifdef DEMOS_TESTING
+#include "../../__tests__/testing.h"
+
 static long demos_testing_failing_allocation = -1;
 static unsigned long demos_testing_allocations = 0;
 static long demos_testing_outstanding = 0;

@@ -1,4 +1,4 @@
-#include "fuzz.h"
+#include "expand.h"
 
 /* Ownership proofs.
  * Mode 0 feeds verify_proof arbitrary bytes: domain (32) || action (64) ||
