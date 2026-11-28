@@ -9,6 +9,8 @@ foreach(suite IN LISTS DEMOS_TEST_SUITES)
   target_link_libraries(${suite}_test demos_static)
   if(suite STREQUAL "merkle")
     add_test(NAME ${suite} COMMAND ${suite}_test ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.txt)
+    target_compile_definitions(${suite}_test PRIVATE
+                               DEMOS_VECTORS="${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.txt")
   else()
     add_test(NAME ${suite} COMMAND ${suite}_test)
   endif()
@@ -36,4 +38,23 @@ if(DEMOS_SANITIZE)
   foreach(suite IN LISTS DEMOS_TEST_SUITES)
     set_tests_properties(${suite} PROPERTIES ENVIRONMENT "${DEMOS_SANITIZER_ENVIRONMENT}")
   endforeach()
+endif()
+
+# The shared library exports exactly its API, and an application's own
+# verify or crypto_sign_ed25519_verify_detached cannot take the place of
+# libdemos's (see scripts/check-interposition.py). PE binds every import to
+# its DLL, so neither concern applies to Windows.
+if(NOT WIN32)
+  add_executable(interposition_test ./interposition.test.c)
+  target_link_libraries(interposition_test demos)
+  set_target_properties(interposition_test PROPERTIES ENABLE_EXPORTS ON)
+  add_test(NAME interposition COMMAND interposition_test)
+  if(DEMOS_SANITIZE)
+    set_tests_properties(interposition PROPERTIES ENVIRONMENT "${DEMOS_SANITIZER_ENVIRONMENT}")
+  endif()
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME exported_symbols
+             COMMAND Python3::Interpreter ${PROJECT_SOURCE_DIR}/scripts/check-exported-symbols.py
+                     $<TARGET_FILE:demos>)
+  endif()
 endif()

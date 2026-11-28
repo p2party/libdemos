@@ -84,22 +84,15 @@ def main():
         stage = temporary / name
         (stage / "lib").mkdir(parents=True)
         source_paths = {ROOT.as_posix(): ".", temporary.as_posix(): "build"}
+        # CMake defines DEMOS_BUILDING for the DLL, which then exports only the
+        # API, and DEMOS_STATIC for users of the static library.
         compile_flags = [f'"-ffile-prefix-map={source}={alias}"' for source, alias in source_paths.items()]
-        if system == "windows":
-            # Tests link to the static library. Its declarations must not use dllimport.
-            compile_flags.append("-DDEMOS_PUBLIC=")
         subprocess.run([
             "cmake", "-G", "Ninja", "-S", ROOT, "-B", build, "-DCMAKE_BUILD_TYPE=Release",
             f"-DCMAKE_C_COMPILER={compiler}", "-DCMAKE_C_FLAGS=" + " ".join(compile_flags),
         ], check=True)
-        suites = ("commit", "shamir", "crypto", "merkle")
-        subprocess.run([
-            "cmake", "--build", build, "--parallel", "4", "--target", "demos", "demos_static",
-            *(suite + "_test" for suite in suites),
-        ], check=True)
-        for suite in suites:
-            executable = suite + "_test" + (".exe" if system == "windows" else "")
-            subprocess.run([build / "__tests__" / executable], cwd=temporary, check=True)
+        subprocess.run(["cmake", "--build", build, "--parallel", "4"], check=True)
+        subprocess.run(["ctest", "--test-dir", build, "--output-on-failure"], cwd=temporary, check=True)
 
         libraries = ["libdemos_static.a"]
         if system == "windows":

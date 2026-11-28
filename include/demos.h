@@ -1,8 +1,22 @@
 #pragma once
 
+/* DEMOS_PUBLIC marks the API. The libraries are built with hidden default
+ * visibility, so only these functions are exported, and libdemos calls
+ * itself and its libsodium copy directly rather than through symbols that
+ * another library or the application could interpose. On Windows the DLL
+ * build defines DEMOS_BUILDING and users of the static library define
+ * DEMOS_STATIC (CMake does both). */
 #ifndef DEMOS_PUBLIC
 #if defined _WIN32 || defined __CYGWIN__
+#if defined DEMOS_STATIC
+#define DEMOS_PUBLIC
+#elif defined DEMOS_BUILDING
+#define DEMOS_PUBLIC __declspec(dllexport)
+#else
 #define DEMOS_PUBLIC __declspec(dllimport)
+#endif
+#elif defined __GNUC__ || defined __clang__
+#define DEMOS_PUBLIC __attribute__((visibility("default")))
 #else
 #define DEMOS_PUBLIC
 #endif

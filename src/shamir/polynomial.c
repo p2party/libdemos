@@ -1,6 +1,6 @@
 #include "ring.c"
 
-unsigned int
+static unsigned int
 interpolate(const size_t SHARES_LEN, const uint8_t points[SHARES_LEN][2])
 {
   size_t i, j;
@@ -34,7 +34,7 @@ interpolate(const size_t SHARES_LEN, const uint8_t points[SHARES_LEN][2])
 /* Compute y = c[0] + c[1] x + ... + c[T-1] x^(T-1) by Horner's rule over
  * every coefficient. Zero high coefficients are evaluated like any other, so
  * the work does not depend on the secret polynomial's degree. */
-unsigned int
+static unsigned int
 evaluate(const size_t THRESHOLD, const uint8_t coefficients[THRESHOLD],
          const unsigned int x)
 {

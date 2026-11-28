@@ -87,9 +87,12 @@ set(DEMOS_SODIUM_SOURCES
 )
 
 add_library(demos SHARED src/demos.c ${DEMOS_SODIUM_SOURCES})
-add_library(demos_test SHARED src/demos.c ${DEMOS_SODIUM_SOURCES})
 add_library(demos_static STATIC src/demos.c ${DEMOS_SODIUM_SOURCES})
+# demos_static_test is demos_static plus the test-only allocation fault
+# injection in src/utils/memory.c. Only the fault-injection suite links it.
 add_library(demos_static_test STATIC src/demos.c ${DEMOS_SODIUM_SOURCES})
+target_compile_definitions(demos_static_test PRIVATE DEMOS_TESTING)
+set(DEMOS_LIBRARIES demos demos_static demos_static_test)
 
 include_directories(libsodium/src/libsodium/include/sodium/)
 include_directories(libsodium/src/libsodium/include/sodium/private/)
@@ -101,27 +104,41 @@ target_link_libraries(demos_static_test m)
 set_target_properties(demos PROPERTIES C_STANDARD 99)
 target_compile_options(demos PUBLIC -fPIC -Ofast -ffp-contract=fast -ffast-math)
 target_compile_options(demos_static PUBLIC -fPIC -Ofast)
-target_compile_options(
-    demos_test
-    PUBLIC
-    -fPIC
-    -ggdb
-    -g3
-    -Og
-    -gdwarf-4
-)
 target_compile_options(demos_static_test PUBLIC -fPIC)
-# demos_static_test is demos_static plus the test-only allocation fault
-# injection in src/utils/memory.c. Only the fault-injection suite links it.
-target_compile_definitions(demos_static_test PRIVATE DEMOS_TESTING)
+
+# Only the API marked DEMOS_PUBLIC is exported. Everything else, including
+# the vendored libsodium (SODIUM_STATIC empties its export attribute), has
+# hidden visibility, so libdemos calls its own functions and its libsodium
+# copy directly: an application or another library that defines verify,
+# commit or crypto_sign_ed25519_verify_detached cannot take their place.
+include(CheckCCompilerFlag)
+include(CheckLinkerFlag)
+# Symbol preemption is an ELF matter: Mach-O's two-level namespace and PE
+# never preempt a library's own calls, and Apple's toolchain rejects both
+# options.
+if(NOT APPLE AND NOT WIN32)
+  check_c_compiler_flag(-fno-semantic-interposition DEMOS_HAVE_NO_SEMANTIC_INTERPOSITION)
+  check_linker_flag(C "-Wl,-Bsymbolic" DEMOS_HAVE_BSYMBOLIC)
+endif()
+foreach(library IN LISTS DEMOS_LIBRARIES)
+  set_target_properties(${library} PROPERTIES C_VISIBILITY_PRESET hidden)
+  target_compile_definitions(${library} PRIVATE SODIUM_STATIC)
+  if(DEMOS_HAVE_NO_SEMANTIC_INTERPOSITION)
+    target_compile_options(${library} PRIVATE -fno-semantic-interposition)
+  endif()
+endforeach()
+target_compile_definitions(demos PRIVATE DEMOS_BUILDING)
+target_compile_definitions(demos_static PUBLIC DEMOS_STATIC)
+target_compile_definitions(demos_static_test PUBLIC DEMOS_STATIC)
+if(DEMOS_HAVE_BSYMBOLIC)
+  target_link_options(demos PRIVATE -Wl,-Bsymbolic)
+endif()
 
 target_compile_definitions(${PROJECT_NAME}
     PUBLIC
-        $<$<NOT:$<BOOL:${BUILD_SHARED_LIBS}>>:SODIUM_STATIC>
         $<$<BOOL:${SODIUM_MINIMAL}>:SODIUM_LIBRARY_MINIMAL>
     PRIVATE
         CONFIGURED
-        $<$<BOOL:${BUILD_SHARED_LIBS}>:SODIUM_DLL_EXPORT>
         $<$<BOOL:${SODIUM_ENABLE_BLOCKING_RANDOM}>:USE_BLOCKING_RANDOM>
         $<$<BOOL:${SODIUM_MINIMAL}>:MINIMAL>
         $<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>

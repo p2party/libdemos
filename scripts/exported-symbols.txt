@@ -1,0 +1,28 @@
+# The functions libdemos exports: exactly the DEMOS_PUBLIC declarations of
+# include/demos.h. scripts/check-exported-symbols.py fails if the header,
+# this list and a built shared library disagree.
+argon2
+commit
+decrypt_chachapoly_asymmetric
+decrypt_chachapoly_symmetric
+encrypt_chachapoly_asymmetric
+encrypt_chachapoly_symmetric
+generate_commit_details
+generate_identities
+generate_proof
+get_merkle_proof
+get_merkle_root
+get_merkle_root_from_proof
+keypair
+keypair_from_secret_key
+keypair_from_seed
+random_bytes
+random_number_in_range
+restore_secret
+sha512
+sign
+split_secret
+split_secret_with_randomness
+verify
+verify_merkle_proof
+verify_proof
