@@ -97,13 +97,29 @@ if(EMSCRIPTEN)
        libsodium/src/libsodium/randombytes/sysrandom/randombytes_sysrandom.c)
 endif()
 
-add_library(demos SHARED src/demos.c ${DEMOS_SODIUM_SOURCES})
+# libsodium's sodium_compare reads a volatile twice in one expression, which
+# newer Clang reports. libdemos never calls it.
+include(CheckCCompilerFlag)
+check_c_compiler_flag(-Wunsequenced-volatile DEMOS_HAVE_WUNSEQUENCED_VOLATILE)
+if(DEMOS_HAVE_WUNSEQUENCED_VOLATILE)
+  set_source_files_properties(libsodium/src/libsodium/sodium/utils.c
+                              PROPERTIES COMPILE_OPTIONS -Wno-unsequenced-volatile)
+endif()
+
+# A WebAssembly binding links one module and has no dynamic symbol table, so
+# Emscripten builds only the static libraries.
+if(NOT EMSCRIPTEN)
+  add_library(demos SHARED src/demos.c ${DEMOS_SODIUM_SOURCES})
+endif()
 add_library(demos_static STATIC src/demos.c ${DEMOS_SODIUM_SOURCES})
 # demos_static_test is demos_static plus the test-only allocation fault
 # injection in src/utils/memory.c. Only the fault-injection suite links it.
 add_library(demos_static_test STATIC src/demos.c ${DEMOS_SODIUM_SOURCES})
 target_compile_definitions(demos_static_test PRIVATE DEMOS_TESTING)
-set(DEMOS_LIBRARIES demos demos_static demos_static_test)
+set(DEMOS_LIBRARIES demos_static demos_static_test)
+if(TARGET demos)
+  list(PREPEND DEMOS_LIBRARIES demos)
+endif()
 
 option(DEMOS_FUZZ "Build the libFuzzer harnesses in fuzz/ (needs Clang with libFuzzer)" OFF)
 if(DEMOS_FUZZ)
@@ -133,13 +149,18 @@ include_directories(libsodium/src/libsodium/include/sodium/private/)
 
 # Every library compiles libsodium with the same configuration. The build
 # type alone decides optimisation; nothing assumes fast math, and no option
-# leaks into the programs that link a library.
-include(CheckCCompilerFlag)
+# leaks into the programs that link a library. The stack protector applies
+# wherever the compiler has it (including Emscripten); RELRO, immediate
+# binding and the interposition options below apply to ELF only.
 include(CheckLinkerFlag)
+set(DEMOS_ELF OFF)
+if(CMAKE_EXECUTABLE_FORMAT STREQUAL "ELF")
+  set(DEMOS_ELF ON)
+endif()
 if(NOT WIN32)
   check_c_compiler_flag(-fstack-protector-strong DEMOS_HAVE_STACK_PROTECTOR)
 endif()
-if(NOT APPLE AND NOT WIN32)
+if(DEMOS_ELF)
   check_linker_flag(C "-Wl,-z,relro,-z,now" DEMOS_HAVE_RELRO_NOW)
 endif()
 foreach(library IN LISTS DEMOS_LIBRARIES)
@@ -155,7 +176,7 @@ foreach(library IN LISTS DEMOS_LIBRARIES)
     target_compile_options(${library} PRIVATE -fstack-protector-strong)
   endif()
 endforeach()
-if(DEMOS_HAVE_RELRO_NOW)
+if(DEMOS_HAVE_RELRO_NOW AND TARGET demos)
   target_link_options(demos PRIVATE -Wl,-z,relro,-z,now)
 endif()
 
@@ -164,10 +185,10 @@ endif()
 # hidden visibility, so libdemos calls its own functions and its libsodium
 # copy directly: an application or another library that defines verify,
 # commit or crypto_sign_ed25519_verify_detached cannot take their place.
-# Symbol preemption is an ELF matter: Mach-O's two-level namespace and PE
-# never preempt a library's own calls, and Apple's toolchain rejects both
-# options.
-if(NOT APPLE AND NOT WIN32)
+# Symbol preemption is an ELF matter: Mach-O's two-level namespace, PE and a
+# WebAssembly module never preempt a library's own calls, and Apple's and
+# Emscripten's toolchains ignore or reject both options.
+if(DEMOS_ELF)
   check_c_compiler_flag(-fno-semantic-interposition DEMOS_HAVE_NO_SEMANTIC_INTERPOSITION)
   check_linker_flag(C "-Wl,-Bsymbolic" DEMOS_HAVE_BSYMBOLIC)
 endif()
@@ -178,10 +199,12 @@ foreach(library IN LISTS DEMOS_LIBRARIES)
     target_compile_options(${library} PRIVATE -fno-semantic-interposition)
   endif()
 endforeach()
-target_compile_definitions(demos PRIVATE DEMOS_BUILDING)
+if(TARGET demos)
+  target_compile_definitions(demos PRIVATE DEMOS_BUILDING)
+endif()
 target_compile_definitions(demos_static PUBLIC DEMOS_STATIC)
 target_compile_definitions(demos_static_test PUBLIC DEMOS_STATIC)
-if(DEMOS_HAVE_BSYMBOLIC)
+if(DEMOS_HAVE_BSYMBOLIC AND TARGET demos)
   target_link_options(demos PRIVATE -Wl,-Bsymbolic)
 endif()
 

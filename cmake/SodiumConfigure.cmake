@@ -125,7 +125,9 @@ if(DEMOS_HAVE_TI_MODE AND NOT CMAKE_C_BYTE_ORDER STREQUAL "BIG_ENDIAN")
   list(APPEND DEMOS_SODIUM_DEFINITIONS HAVE_TI_MODE=1)
 endif()
 
-if(NOT WIN32)
+# libsodium locks with pthreads where they exist. Its Emscripten build is
+# single-threaded, and -pthread would turn the module into a threaded one.
+if(NOT WIN32 AND NOT EMSCRIPTEN)
   set(THREADS_PREFER_PTHREAD_FLAG ON)
   find_package(Threads)
   if(CMAKE_USE_PTHREADS_INIT)
