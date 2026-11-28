@@ -1,6 +1,9 @@
 #ifndef demos_testing_H
 #define demos_testing_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 /* Test-only hooks compiled into demos_static_test (DEMOS_TESTING). They are
  * not part of the library's API and are absent from the shipped libraries. */
 
@@ -14,7 +17,22 @@ unsigned long demos_testing_allocation_count(void);
 /* Allocations made and not yet freed. */
 long demos_testing_outstanding_allocations(void);
 
-/* Bytes of secret material wiped since the last call; resets the count. */
-unsigned long demos_testing_take_wiped_bytes(void);
+/* The address the last allocation returned, 0 if it failed. */
+uintptr_t demos_testing_last_allocation(void);
+
+/* One buffer the library wiped: its address and length. A wipe of zero
+ * bytes touches nothing and is not recorded. */
+struct demos_testing_wipe
+{
+  uintptr_t address;
+  size_t size;
+};
+
+#define DEMOS_TESTING_MAX_WIPES 16
+
+/* Copies the wipes since the last call, oldest first, into wipes (at most
+ * DEMOS_TESTING_MAX_WIPES of them) and returns how many there were; clears
+ * the record. */
+size_t demos_testing_take_wipes(struct demos_testing_wipe *wipes);
 
 #endif

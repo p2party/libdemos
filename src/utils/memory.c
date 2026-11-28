@@ -17,8 +17,9 @@
  * path.
  *
  * Builds with DEMOS_TESTING can make any allocation fail, count allocations
- * that are not freed, and count the bytes wiped, so the tests reach every
- * failure path and see that secrets are cleared on it. */
+ * that are not freed, and record which buffers the library wiped (address
+ * and length) and where its last allocation was, so the tests reach every
+ * failure path and see which secrets are cleared on it. */
 
 #ifdef DEMOS_TESTING
 #include "../../__tests__/testing.h"
@@ -26,7 +27,9 @@
 static long demos_testing_failing_allocation = -1;
 static unsigned long demos_testing_allocations = 0;
 static long demos_testing_outstanding = 0;
-static unsigned long demos_testing_wiped = 0;
+static uintptr_t demos_testing_allocation = 0;
+static struct demos_testing_wipe demos_testing_wipes[DEMOS_TESTING_MAX_WIPES];
+static size_t demos_testing_wipe_count = 0;
 
 /* The allocation with this zero-based index, counted from this call, fails.
  * A negative index lets every allocation succeed. */
@@ -51,14 +54,25 @@ demos_testing_outstanding_allocations(void)
   return demos_testing_outstanding;
 }
 
-/* Bytes of secret material wiped since the last call; resets the count. */
-unsigned long
-demos_testing_take_wiped_bytes(void)
+/* The address the last allocation returned, 0 if it failed. */
+uintptr_t
+demos_testing_last_allocation(void)
 {
-  const unsigned long wiped = demos_testing_wiped;
-  demos_testing_wiped = 0;
+  return demos_testing_allocation;
+}
 
-  return wiped;
+/* Copies the wipes since the last call, oldest first, into wipes (at most
+ * DEMOS_TESTING_MAX_WIPES of them) and returns how many there were; clears
+ * the record. */
+size_t
+demos_testing_take_wipes(struct demos_testing_wipe *wipes)
+{
+  const size_t count = demos_testing_wipe_count;
+  for (size_t i = 0; i < count && i < DEMOS_TESTING_MAX_WIPES; i++)
+    wipes[i] = demos_testing_wipes[i];
+  demos_testing_wipe_count = 0;
+
+  return count;
 }
 #endif
 
@@ -79,7 +93,12 @@ demos_wipe(void *const pointer, const size_t size)
   sodium_memzero(pointer, size);
 
 #ifdef DEMOS_TESTING
-  demos_testing_wiped += size;
+  if (demos_testing_wipe_count < DEMOS_TESTING_MAX_WIPES)
+  {
+    demos_testing_wipes[demos_testing_wipe_count].address = (uintptr_t)pointer;
+    demos_testing_wipes[demos_testing_wipe_count].size = size;
+  }
+  demos_testing_wipe_count++;
 #endif
 }
 
@@ -90,13 +109,17 @@ demos_secure_alloc(const size_t size)
   const unsigned long index = demos_testing_allocations++;
   if (demos_testing_failing_allocation >= 0
       && index == (unsigned long)demos_testing_failing_allocation)
+  {
+    demos_testing_allocation = 0;
     return NULL;
+  }
 #endif
 
   void *pointer = sodium_malloc(size);
 
 #ifdef DEMOS_TESTING
   if (pointer != NULL) demos_testing_outstanding++;
+  demos_testing_allocation = (uintptr_t)pointer;
 #endif
 
   return pointer;

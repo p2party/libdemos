@@ -121,7 +121,9 @@ all_zero(const uint8_t *buffer, const size_t len)
 
 /* Round trip at one size, with the output read back through libsodium's
  * XChaCha20-Poly1305 to pin the nonce || ciphertext || tag layout, and with
- * every tampering rejected and the output wiped. */
+ * every tampering rejected and no plaintext left in the output. libsodium
+ * itself zeroes the output of a failed decryption, so this cannot show that
+ * the library wipes it; faults.test.c checks that wipe with the test hook. */
 static void
 check_symmetric_round_trip(const size_t DATA_LEN)
 {
@@ -159,7 +161,7 @@ check_symmetric_round_trip(const size_t DATA_LEN)
         "tag of XChaCha20-Poly1305",
         DATA_LEN);
 
-  unsigned int accepted = 0, not_wiped = 0;
+  unsigned int accepted = 0, not_zero = 0;
   const size_t positions[3] = { 0, NONCE + DATA_LEN / 2, ENCRYPTED_LEN - 1 };
   for (unsigned int k = 0; k < 3; k++)
   {
@@ -169,7 +171,7 @@ check_symmetric_round_trip(const size_t DATA_LEN)
                                      AD, decrypted)
         != -2)
       accepted++;
-    if (!all_zero(decrypted, DATA_LEN)) not_wiped++;
+    if (!all_zero(decrypted, DATA_LEN)) not_zero++;
     encrypted[positions[k]] ^= 0x01;
   }
   if (decrypt_chachapoly_symmetric(ENCRYPTED_LEN, encrypted, key, sizeof AD - 1,
@@ -182,11 +184,11 @@ check_symmetric_round_trip(const size_t DATA_LEN)
       != -2)
     accepted++;
 
-  CHECK(accepted == 0 && not_wiped == 0,
+  CHECK(accepted == 0 && not_zero == 0,
         "symmetric %zu bytes: a changed nonce, ciphertext, tag, additional "
-        "data or key is rejected with -2 and the output wiped (%u accepted, "
-        "%u not wiped)",
-        DATA_LEN, accepted, not_wiped);
+        "data or key is rejected with -2 and the output reads as zeros (%u "
+        "accepted, %u not zero)",
+        DATA_LEN, accepted, not_zero);
 
   free(data);
   free(encrypted);

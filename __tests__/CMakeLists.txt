@@ -16,29 +16,29 @@ foreach(suite IN LISTS DEMOS_TEST_SUITES)
   endif()
 endforeach()
 
+# Several checks are Python scripts, so the tests need Python 3: without it
+# they would silently not be registered. The host's interpreter is named by
+# path: as a target, CMake would run it through the cross-compiling
+# emulator.
+find_package(Python3 COMPONENTS Interpreter REQUIRED)
+
 # The Merkle and commitment vectors come from an independent Python model;
-# this test fails if the committed file and the model disagree. The host's
-# interpreter is named by path: as a target, CMake would run it through the
-# cross-compiling emulator.
-find_package(Python3 COMPONENTS Interpreter)
-if(Python3_Interpreter_FOUND)
-  add_test(NAME merkle_vectors
-           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.py
-                   --check ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.txt)
-  # Every HAVE_* macro that a compiled libsodium source consults is probed by
-  # cmake/SodiumConfigure.cmake or listed there with a reason.
-  add_test(NAME sodium_configuration
-           COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check-sodium-configuration.py
-                   --root ${PROJECT_SOURCE_DIR} --sources ${DEMOS_SODIUM_SOURCES}
-                   --probed ${DEMOS_SODIUM_PROBED} --unset ${DEMOS_SODIUM_UNSET})
-endif()
+# this test fails if the committed file and the model disagree.
+add_test(NAME merkle_vectors
+         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.py
+                 --check ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.txt)
+# Every HAVE_* macro that a compiled libsodium source consults is probed by
+# cmake/SodiumConfigure.cmake or listed there with a reason.
+add_test(NAME sodium_configuration
+         COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check-sodium-configuration.py
+                 --root ${PROJECT_SOURCE_DIR} --sources ${DEMOS_SODIUM_SOURCES}
+                 --probed ${DEMOS_SODIUM_PROBED} --unset ${DEMOS_SODIUM_UNSET})
 
 # The Shamir field arithmetic (src/shamir/ring.c), compiled on its own with
 # the library's options, holds no data, so it reads no table at a secret
 # index. Sanitizers add data of their own, so the check runs in
 # uninstrumented builds.
-if(Python3_Interpreter_FOUND AND NOT DEMOS_SANITIZE
-   AND (EMSCRIPTEN OR CMAKE_EXECUTABLE_FORMAT MATCHES "^(ELF|MACHO)$"))
+if(NOT DEMOS_SANITIZE AND (EMSCRIPTEN OR CMAKE_EXECUTABLE_FORMAT MATCHES "^(ELF|MACHO)$"))
   add_library(ring_object OBJECT ./ring_object.c)
   set_target_properties(ring_object PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON
                                                C_VISIBILITY_PRESET hidden)
@@ -91,7 +91,7 @@ if(TARGET demos AND NOT WIN32)
   endif()
   # Sanitizer runtimes add symbols of their own, so the export list is
   # checked in uninstrumented builds.
-  if(Python3_Interpreter_FOUND AND NOT DEMOS_SANITIZE)
+  if(NOT DEMOS_SANITIZE)
     add_test(NAME exported_symbols
              COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check-exported-symbols.py
                      $<TARGET_FILE:demos>)

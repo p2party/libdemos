@@ -60,7 +60,7 @@ On macOS, `shasum -a 256` prints the digest. On Windows, use `Get-FileHash -Algo
 
 ## Building from source
 
-A recursive checkout includes the pinned libsodium source. To build and run the native C tests on macOS or Linux, install CMake 3.28.1 or later and a C toolchain, then run
+A recursive checkout includes the pinned libsodium source. To build and run the native C tests on macOS or Linux, install CMake 3.28.1 or later, a C toolchain and Python 3, which several checks use, then run
 
 ```sh
 git clone --recurse-submodules https://github.com/p2party/libdemos.git
@@ -70,7 +70,7 @@ cd libdemos
 
 The release build also requires Ninja and Python 3.12 or later. From a clean checkout, run `python3 scripts/build-native-package.py dist`. Verify both packaged libraries from a separate consumer directory with `python3 scripts/check-native-package.py dist/*.tar.gz`. To check a downloaded release archive, pass `--checksums SHA256SUMS` to that same command. MinGW builds use GCC and G++. [Release workflow](.github/workflows/release.yml)
 
-The native suites cover commitments and ownership proofs, Shamir sharing, cryptography, Merkle trees with known-answer vectors, edge paths and size limits, libsodium initialisation, allocation failures and secret wiping. Two checks also confirm that the shared library exports only its API and that an application's own `verify` cannot replace the library's. `./build.sh -DDEMOS_SANITIZE=ON` runs every suite under AddressSanitizer and UndefinedBehaviorSanitizer; CI runs both builds on Linux. The library, the tests and the fuzz harnesses build with `-Wall -Wextra` and further warnings, and `-DDEMOS_WERROR=ON`, which CI uses, makes any of them fail the build. The optional ledger module has a separate verifier, release workflow and tests. [Native tests](__tests__) · [Ledger tests](ledger/transfer_test.c)
+The native suites cover commitments and ownership proofs, Shamir sharing, cryptography, Merkle trees with known-answer vectors, edge paths and size limits, libsodium initialisation, allocation failures and secret wiping. Two checks also confirm that the shared library exports only its API and that an application's own `verify` cannot replace the library's. `./build.sh -DDEMOS_SANITIZE=ON` runs every suite under AddressSanitizer and UndefinedBehaviorSanitizer; CI runs both builds on Linux. The library, the tests and the fuzz harnesses build with `-Wall -Wextra` and further warnings, and `-DDEMOS_WERROR=ON`, which CI uses, makes any of them fail the build. `-DBUILD_TESTING=OFF` builds the libraries without the tests and without Python. The optional ledger module has a separate verifier, release workflow and tests. [Native tests](__tests__) · [Ledger tests](ledger/transfer_test.c)
 
 Four libFuzzer harnesses cover ownership proofs, Merkle trees, Shamir sharing and decryption. Each checks properties as well as memory safety: a changed proof, domain, action, commit or time must be rejected, every Merkle root must match a reference implementation, and every split must restore. Build them with Clang and `-DDEMOS_FUZZ=ON`; `ctest -R fuzz_` runs each one 20,000 times from its seed corpus, and CI does the same. Run a harness directly for longer, for example `build/fuzz/proof_fuzz -max_total_time=600 build/fuzz/corpus/proof fuzz/corpus/proof`. [Harnesses](fuzz)
 

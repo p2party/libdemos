@@ -16,7 +16,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: [Debug, Release]
+        # The number of tests each build must run. Release also runs the
+        # _FORTIFY_SOURCE test, which needs an optimised build.
+        include:
+          - build: Debug
+            tests: 21
+          - build: Release
+            tests: 22
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -28,7 +34,11 @@ jobs:
       - name: Build
         run: cmake --build build --parallel 2
       - name: Run every suite
-        run: ctest --test-dir build --output-on-failure
+        run: |
+          set -o pipefail
+          ctest --test-dir build --output-on-failure --no-tests=error | tee ctest.log
+          grep -Eq "^100% tests passed(, 0 tests failed)? out of ${{ matrix.tests }}$" ctest.log \
+            || { echo "Expected ${{ matrix.tests }} tests to run"; exit 1; }
       - name: The shared library exports exactly the API
         run: python3 scripts/check-exported-symbols.py build/libdemos.so
       - name: An application's own verify cannot replace libdemos's
@@ -54,7 +64,13 @@ jobs:
       - name: Build
         run: cmake --build build --parallel 2
       - name: Run every suite under the sanitizers
-        run: ctest --test-dir build --output-on-failure
+        # 19 tests: the export list, the table check and the _FORTIFY_SOURCE
+        # test run only without the sanitizers.
+        run: |
+          set -o pipefail
+          ctest --test-dir build --output-on-failure --no-tests=error | tee ctest.log
+          grep -Eq "^100% tests passed(, 0 tests failed)? out of 19$" ctest.log \
+            || { echo "Expected 19 tests to run"; exit 1; }
 
   fuzz:
     name: Fuzz smoke runs
@@ -76,7 +92,11 @@ jobs:
       - name: Build
         run: cmake --build build --parallel 2 --target proof_fuzz merkle_fuzz shamir_fuzz decrypt_fuzz
       - name: Run each harness 20,000 times from its seed corpus
-        run: ctest --test-dir build --output-on-failure --tests-regex '^fuzz_'
+        run: |
+          set -o pipefail
+          ctest --test-dir build --output-on-failure --no-tests=error --tests-regex '^fuzz_' | tee ctest.log
+          grep -Eq "^100% tests passed(, 0 tests failed)? out of 4$" ctest.log \
+            || { echo "Expected 4 tests to run"; exit 1; }
 
   wasm:
     name: WebAssembly (Emscripten 7.0.1, Node)
@@ -109,6 +129,11 @@ jobs:
             exit 1
           fi
       - name: Run every suite under Node
+        # 21 tests: no shared library (export list, interposition) and no
+        # fortified C library, but the two random-source tests.
         run: |
+          set -o pipefail
           source ./emsdk/emsdk_env.sh
-          ctest --test-dir build-wasm --output-on-failure
+          ctest --test-dir build-wasm --output-on-failure --no-tests=error | tee ctest.log
+          grep -Eq "^100% tests passed(, 0 tests failed)? out of 21$" ctest.log \
+            || { echo "Expected 21 tests to run"; exit 1; }

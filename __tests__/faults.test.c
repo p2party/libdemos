@@ -7,9 +7,10 @@
 #include "check.h"
 #include "testing.h"
 
-/* Runs against demos_static_test, whose allocations can be made to fail.
- * Every failure must be reported through the return code and must leave the
- * output untouched; with LeakSanitizer, no failure path may leak. */
+/* Runs against demos_static_test, whose allocations can be made to fail and
+ * which records every buffer it wipes. Every failure must be reported
+ * through the return code and must leave the output untouched; with
+ * LeakSanitizer, no failure path may leak. */
 
 enum
 {
@@ -112,8 +113,58 @@ check_symmetric_encryption_needs_no_allocation(void)
       allocations);
 }
 
-/* Every function that holds secret material wipes it, on success and on
- * the error paths: the count of wiped bytes covers each secret buffer. */
+/* A buffer the library must wipe, in the order it wipes them: one the
+ * caller passed or the library allocated, known by its address, or one of
+ * the library's own locals (address LOCAL), known by its length and its
+ * place in the order. */
+#define LOCAL ((uintptr_t)0)
+
+struct wipe
+{
+  uintptr_t address;
+  size_t size;
+};
+
+/* The wipes since the last call are exactly the expected ones: the same
+ * number, in the same order, each of the expected length, a named buffer at
+ * its address and every local at an address of its own. */
+static void
+check_wipes(const char *call, const struct wipe *expected, const size_t count)
+{
+  struct demos_testing_wipe recorded[DEMOS_TESTING_MAX_WIPES];
+  const size_t made = demos_testing_take_wipes(recorded);
+  int same = made == count;
+
+  for (size_t i = 0; same && i < count; i++)
+  {
+    if (recorded[i].size != expected[i].size) same = 0;
+    if (expected[i].address != LOCAL
+        && recorded[i].address != expected[i].address)
+      same = 0;
+    if (expected[i].address == LOCAL && recorded[i].address == 0) same = 0;
+    for (size_t j = 0; j < i; j++)
+      if (recorded[j].address == recorded[i].address) same = 0;
+  }
+
+  char found[256] = "";
+  size_t used = 0;
+  for (size_t i = 0; i < made && i < DEMOS_TESTING_MAX_WIPES; i++)
+  {
+    const int named = i < count && expected[i].address != LOCAL
+                      && recorded[i].address == expected[i].address;
+    const int written
+        = snprintf(&found[used], sizeof found - used, "%s%zu bytes %s",
+                   i ? ", " : "", recorded[i].size, named ? "named" : "local");
+    if (written < 0 || (size_t)written >= sizeof found - used) break;
+    used += (size_t)written;
+  }
+  CHECK(same, "%s: exactly the expected %zu wipes (found %zu: %s)", call, count,
+        made, found);
+}
+
+/* Every function that holds secret material wipes each such buffer, on
+ * success and on the error paths, and nothing else: the record of wipes
+ * (address and length) must match the list of buffers exactly. */
 static void
 check_secrets_are_wiped(const uint8_t *sender_pk, const uint8_t *sender_sk,
                         const uint8_t *receiver_pk, const uint8_t *receiver_sk)
@@ -123,7 +174,15 @@ check_secrets_are_wiped(const uint8_t *sender_pk, const uint8_t *sender_sk,
     N = 4,
     THRESHOLD = 3,
     SECRET = 32,
-    STATE = sizeof(crypto_hash_sha512_state)
+    /* One polynomial or row (split), the points (restore), a chain key,
+     * a hash state and the guarded block of the X25519 secret and both
+     * session keys. */
+    POLYNOMIAL = 255,
+    POINTS = 2 * 255,
+    CHAIN = crypto_auth_hmacsha512_BYTES,
+    STATE = sizeof(crypto_hash_sha512_state),
+    KEYS = crypto_scalarmult_curve25519_SCALARBYTES
+        + 2 * crypto_kx_SESSIONKEYBYTES
   };
   uint8_t secret[SECRET], restored[SECRET], shares[5 * (SECRET + 1)];
   uint8_t coefficients[SECRET * THRESHOLD];
@@ -132,68 +191,105 @@ check_secrets_are_wiped(const uint8_t *sender_pk, const uint8_t *sender_sk,
   uint8_t domain[DEMOS_PROOF_DOMAIN_BYTES] = { 1 };
   uint8_t action[DEMOS_PROOF_ACTION_BYTES] = { 2 };
   uint8_t proof[DEMOS_PROOF_LEN(N)];
+  uint8_t key[crypto_aead_xchacha20poly1305_ietf_KEYBYTES];
   uint8_t message[MESSAGE_LEN], encrypted[MESSAGE_LEN + OVERHEAD],
-      decrypted[MESSAGE_LEN];
+      sealed[MESSAGE_LEN + OVERHEAD], decrypted[MESSAGE_LEN];
   /* The identity element is a small-order point, not a usable public key. */
   uint8_t small_order[crypto_sign_ed25519_PUBLICKEYBYTES] = { 1 };
-  unsigned long wiped[11];
+  const uintptr_t output = (uintptr_t)decrypted;
+  struct demos_testing_wipe earlier[DEMOS_TESTING_MAX_WIPES];
 
+  demos_testing_take_wipes(earlier);
   random_bytes(sizeof secret, secret);
   random_bytes(sizeof coefficients, coefficients);
+  random_bytes(sizeof key, key);
   memset(message, 0x42, sizeof message);
   generate_identities(N, nonces, pks, sks);
   random_bytes(sizeof previous, previous);
-  demos_testing_take_wiped_bytes();
+  check_wipes("generate_identities", NULL, 0);
 
   split_secret(5, THRESHOLD, SECRET, secret, shares);
-  wiped[0] = demos_testing_take_wiped_bytes();
+  check_wipes("split_secret", (const struct wipe[]){ { LOCAL, POLYNOMIAL } },
+              1);
   split_secret_with_randomness(5, THRESHOLD, SECRET, secret,
                                sizeof coefficients, coefficients, shares);
-  wiped[1] = demos_testing_take_wiped_bytes();
+  check_wipes("split_secret_with_randomness",
+              (const struct wipe[]){ { LOCAL, POLYNOMIAL } }, 1);
   restore_secret(THRESHOLD, SECRET, shares, restored);
-  wiped[2] = demos_testing_take_wiped_bytes();
+  check_wipes("restore_secret", (const struct wipe[]){ { LOCAL, POINTS } }, 1);
   generate_commit_details(N, nonces, pks, details);
-  wiped[3] = demos_testing_take_wiped_bytes();
+  check_wipes("generate_commit_details",
+              (const struct wipe[]){ { LOCAL, CHAIN } }, 1);
   commit(current, previous, details);
-  wiped[4] = demos_testing_take_wiped_bytes();
+  check_wipes("commit", (const struct wipe[]){ { LOCAL, STATE } }, 1);
+
+  /* commit's hash state, then the ladder's details and chain key; on
+   * failure also the proof buffer, before them. */
   generate_proof(sizeof proof, N, domain, action, 9, current, previous, nonces,
                  pks, sks, proof);
-  wiped[5] = demos_testing_take_wiped_bytes();
+  check_wipes("generate_proof",
+              (const struct wipe[]){
+                  { LOCAL, STATE }, { LOCAL, CHAIN }, { LOCAL, CHAIN } },
+              3);
   memcpy(wrong, current, sizeof wrong);
   wrong[0] ^= 1;
-  generate_proof(sizeof proof, N, domain, action, 9, wrong, previous, nonces,
-                 pks, sks, proof);
-  wiped[6] = demos_testing_take_wiped_bytes();
+  const int mismatch = generate_proof(sizeof proof, N, domain, action, 9, wrong,
+                                      previous, nonces, pks, sks, proof);
+  check_wipes("generate_proof of a commit it does not open",
+              (const struct wipe[]){ { LOCAL, STATE },
+                                     { (uintptr_t)proof, sizeof proof },
+                                     { LOCAL, CHAIN },
+                                     { LOCAL, CHAIN } },
+              4);
+  CHECK(mismatch == -6, "that proof is refused with -6 (got %d)", mismatch);
+
+  /* The guarded key block, wherever this call allocated it. */
   encrypt_chachapoly_asymmetric(MESSAGE_LEN, message, receiver_pk, sender_sk, 0,
                                 NULL, encrypted);
-  wiped[7] = demos_testing_take_wiped_bytes();
+  check_wipes(
+      "encrypt_chachapoly_asymmetric",
+      (const struct wipe[]){ { demos_testing_last_allocation(), KEYS } }, 1);
   decrypt_chachapoly_asymmetric(sizeof encrypted, encrypted, sender_pk,
                                 receiver_sk, 0, NULL, decrypted);
-  wiped[8] = demos_testing_take_wiped_bytes();
+  check_wipes(
+      "decrypt_chachapoly_asymmetric",
+      (const struct wipe[]){ { demos_testing_last_allocation(), KEYS } }, 1);
   const int invalid_key = encrypt_chachapoly_asymmetric(
-      MESSAGE_LEN, message, small_order, sender_sk, 0, NULL, encrypted);
-  wiped[9] = demos_testing_take_wiped_bytes();
+      MESSAGE_LEN, message, small_order, sender_sk, 0, NULL, sealed);
+  check_wipes(
+      "encrypt_chachapoly_asymmetric to an invalid key",
+      (const struct wipe[]){ { demos_testing_last_allocation(), KEYS } }, 1);
   encrypted[0] ^= 1;
   const int bad_tag = decrypt_chachapoly_asymmetric(
       sizeof encrypted, encrypted, sender_pk, receiver_sk, 0, NULL, decrypted);
-  wiped[10] = demos_testing_take_wiped_bytes();
+  check_wipes(
+      "decrypt_chachapoly_asymmetric of a changed nonce (the output, "
+      "then the keys)",
+      (const struct wipe[]){ { output, sizeof decrypted },
+                             { demos_testing_last_allocation(), KEYS } },
+      2);
+  CHECK(invalid_key == -5 && bad_tag == -7,
+        "the invalid key is refused with -5 (got %d) and the changed nonce "
+        "with -7 (got %d)",
+        invalid_key, bad_tag);
 
-  CHECK(wiped[0] >= THRESHOLD && wiped[1] >= THRESHOLD
-            && wiped[2] >= 2 * THRESHOLD && wiped[3] >= 64 && wiped[4] >= STATE,
-        "split_secret (%lu bytes), split_secret_with_randomness (%lu), "
-        "restore_secret (%lu), generate_commit_details (%lu) and commit (%lu) "
-        "wipe their polynomials, points, chain key and hash state",
-        wiped[0], wiped[1], wiped[2], wiped[3], wiped[4]);
-  CHECK(wiped[5] >= 128 + STATE && wiped[6] >= 128 + sizeof proof,
-        "generate_proof wipes the ladder's chain values when it succeeds "
-        "(%lu bytes) and also the proof buffer when it fails (%lu bytes)",
-        wiped[5], wiped[6]);
-  CHECK(wiped[7] >= 96 && wiped[8] >= 96 && invalid_key == -5 && wiped[9] >= 96
-            && bad_tag == -7 && wiped[10] >= 96,
-        "asymmetric encryption and decryption wipe the X25519 secret and "
-        "session keys on success (%lu, %lu bytes) and on a rejected key (%d, "
-        "%lu) or tag (%d, %lu)",
-        wiped[7], wiped[8], invalid_key, wiped[9], bad_tag, wiped[10]);
+  /* libsodium already clears the output of a failed decryption, so only
+   * this record shows that the library wipes it too. */
+  const int sealed_ok = encrypt_chachapoly_symmetric(MESSAGE_LEN, message, key,
+                                                     0, NULL, sealed);
+  const int opened = decrypt_chachapoly_symmetric(sizeof sealed, sealed, key, 0,
+                                                  NULL, decrypted);
+  check_wipes("encrypt_chachapoly_symmetric and decrypt_chachapoly_symmetric",
+              NULL, 0);
+  sealed[sizeof sealed - 1] ^= 1;
+  const int refused = decrypt_chachapoly_symmetric(sizeof sealed, sealed, key,
+                                                   0, NULL, decrypted);
+  check_wipes("decrypt_chachapoly_symmetric of a changed tag",
+              (const struct wipe[]){ { output, sizeof decrypted } }, 1);
+  CHECK(sealed_ok == 0 && opened == 0 && refused == -2,
+        "symmetric encryption (%d) and decryption (%d) succeed and the "
+        "changed tag is refused with -2 (got %d)",
+        sealed_ok, opened, refused);
 }
 
 /* No allocation outlives the call that made it, on any path. */

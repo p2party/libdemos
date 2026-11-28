@@ -276,7 +276,12 @@ if(DEMOS_HAVE_BSYMBOLIC AND TARGET demos)
   target_link_options(demos PRIVATE -Wl,-Bsymbolic)
 endif()
 
-add_subdirectory(./__tests__/)
+# The test suites need Python 3; -DBUILD_TESTING=OFF builds the libraries
+# alone.
+option(BUILD_TESTING "Build the test suites (needs Python 3)" ON)
+if(BUILD_TESTING)
+  add_subdirectory(./__tests__/)
+endif()
 
 if(DEMOS_FUZZ)
   add_subdirectory(fuzz)
