@@ -150,3 +150,39 @@ if(BUILD_TESTING)
   set_property(TEST ledger_vectors_provider_fault APPEND PROPERTY ENVIRONMENT
                "OPENSSL_CONF=${CMAKE_CURRENT_SOURCE_DIR}/test/null-provider.cnf")
 endif()
+
+if(DEMOS_FUZZ)
+  if(NOT BUILD_TESTING)
+    message(FATAL_ERROR "The ledger fuzz harness takes its seeds from the vectors test: leave BUILD_TESTING on")
+  endif()
+  # The verifier and the signer compiled with coverage and the sanitizers,
+  # without fortify (see the top-level CMakeLists.txt).
+  demos_ledger_library(demos_ledger_fuzz STATIC)
+  target_compile_definitions(demos_ledger_fuzz PUBLIC DEMOS_LEDGER_STATIC)
+  target_compile_options(demos_ledger_fuzz PRIVATE -fsanitize=fuzzer-no-link,address,undefined
+                         -fno-sanitize-recover=all -fno-omit-frame-pointer -g ${DEMOS_NO_FORTIFY_OPTIONS})
+  add_library(demos_ledger_fuzz_signer STATIC signer.c test/fixtures.c)
+  target_link_libraries(demos_ledger_fuzz_signer PUBLIC demos_ledger_fuzz OpenSSL::Crypto)
+  add_executable(move_fuzz fuzz/move_fuzz.c)
+  target_link_libraries(move_fuzz PRIVATE demos_ledger_fuzz_signer)
+  foreach(fuzz_target demos_ledger_fuzz_signer move_fuzz)
+    set_target_properties(${fuzz_target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_compile_options(${fuzz_target} PRIVATE ${DEMOS_WARNING_FLAGS} ${DEMOS_NO_FORTIFY_OPTIONS}
+                           -fsanitize=fuzzer-no-link,address,undefined -fno-sanitize-recover=all
+                           -fno-omit-frame-pointer -g)
+  endforeach()
+  target_link_options(move_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
+
+  # The seeds are the vectors, one input each, written to the build tree
+  # before the smoke test runs DEMOS_FUZZ_RUNS inputs; as with the core
+  # harnesses, new inputs go to a corpus directory of their own.
+  set(DEMOS_LEDGER_SEEDS ${CMAKE_CURRENT_BINARY_DIR}/seeds/move)
+  set(DEMOS_LEDGER_CORPUS ${CMAKE_CURRENT_BINARY_DIR}/corpus/move)
+  file(MAKE_DIRECTORY ${DEMOS_LEDGER_CORPUS})
+  add_test(NAME fuzz_move_seeds
+           COMMAND ledger_vectors_test ${DEMOS_LEDGER_VECTORS} --corpus ${DEMOS_LEDGER_SEEDS})
+  set_tests_properties(fuzz_move_seeds PROPERTIES FIXTURES_SETUP ledger_corpus)
+  add_test(NAME fuzz_move COMMAND move_fuzz -runs=${DEMOS_FUZZ_RUNS} -seed=1
+                                  ${DEMOS_LEDGER_CORPUS} ${DEMOS_LEDGER_SEEDS})
+  set_tests_properties(fuzz_move PROPERTIES FIXTURES_REQUIRED ledger_corpus)
+endif()
