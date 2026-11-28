@@ -56,7 +56,7 @@ int demos_ledger_rules_digest(uint8_t out[64]);
 
 `demos_ledger_check_move` returns 0 for an accepted move and fills `out`: the kind, the move ID, the witness hash, the expiry, the fee, the body's length, the input IDs, and each output's type, suite, commitment, target, amount and ID. On any other result, `out` is all zero.
 
-The function keeps no state and allocates nothing that outlives the call. It does no I/O, leaves the thread's OpenSSL error queue as it found it, and may be called from several threads at once. The checks run in a fixed order, documented in the header, so a move with several faults always reports the first. The shared library `libdemos_ledger` exports these three functions only. It contains no signing or key-generation code, and a test checks both.
+The function keeps no state and allocates nothing that outlives the call. It does no I/O, leaves the thread's OpenSSL error queue as it found it, and may be called from several threads at once. The checks run in a fixed order, and the first that fails gives the result, so a move with several faults always reports the earliest. The one description of that order is the numbered list "check order" in [`include/demos_ledger.h`](../include/demos_ledger.h), 31 steps from the arguments to the last signature. In outline: the arguments, the policy and the size; the header's structure (magic, version, a known kind, the counts and `extra_len` in range); the policy's kind, this verifier's kinds and the chain; the kind's own count and extra rules; the lists and the witness in wire order, then trailing bytes; the suites against the policy; the amounts; duplicates; the expiry; the records; conservation; every opening; every signature. `vectors/model.py` reads that list and runs its own checks in its order, and the `reject-pair-*` vectors each hold the faults of two neighbouring steps, so an order changed in the code, the header or the model alone fails a test. The shared library `libdemos_ledger` exports these three functions only. It contains no signing or key-generation code, and a test checks both.
 
 ### Results
 
@@ -134,7 +134,7 @@ On macOS with Homebrew, add `-DOPENSSL_ROOT_DIR=$(brew --prefix openssl)`. `-DDE
 - `ledger_vectors`: every vector gives its code, and an accepted one its whole result. Each wire sits in a heap buffer of exactly its length. The program links the verifier only.
 - `ledger_vectors_provider_fault`: under an OpenSSL configuration that loads no signature algorithm, every move that reaches the signatures is a local fault, never a rejection or an acceptance.
 - `ledger_vectors_reproduce`: the test signer and the verifier, run again, produce `vectors/v2.json` byte for byte.
-- `ledger_vectors_model`: an independent Python model of the codec, the identifiers and every check except the signature (`vectors/model.py`) agrees with every vector.
+- `ledger_vectors_model`: an independent Python model of the codec, the identifiers and every check except the signature (`vectors/model.py`) agrees with every vector. It takes its check order from the header's list and fails if its own steps differ from it.
 - `ledger_move`:
   - the rules digest against the header;
   - the identifiers and the statement against an independent construction;

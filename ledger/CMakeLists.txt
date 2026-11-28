@@ -119,7 +119,7 @@ if(BUILD_TESTING)
            COMMAND ledger_vectors_test ${DEMOS_LEDGER_VECTORS} --provider-fault)
   add_test(NAME ledger_vectors_model
            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/vectors/model.py
-                   ${DEMOS_LEDGER_VECTORS})
+                   ${DEMOS_LEDGER_VECTORS} ${PROJECT_SOURCE_DIR}/include/demos_ledger.h)
   add_test(NAME ledger_move COMMAND ledger_move_test)
   add_test(NAME ledger_bit_flips COMMAND ledger_sweep_test bit-flips)
   add_test(NAME ledger_truncation COMMAND ledger_sweep_test truncation)

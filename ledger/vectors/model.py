@@ -1,21 +1,32 @@
 #!/usr/bin/env python3
 """An independent model of move format v2, checked against v2.json.
 
-It decodes every wire with its own reader, applies every check of
-demos_ledger_check_move except the signature itself, in the order the
-header documents, and requires the vector's code wherever that code comes
-from those checks. A vector rejected for its signature must pass them all,
-as must an accepted one, whose identifiers (move ID, witness hash, output
-IDs) and outputs the model recomputes. It also recomputes the file's
-derivations: the chain IDs, the key seeds, and each record's unit ID and
-nonce hash. Only Python's hashlib is used; there is no ML-DSA or SLH-DSA
-here, so the signatures are left to the C tests.
+The order of the checks is the numbered list "check order:" in
+include/demos_ledger.h, the one description of it. The model reads that
+list and the result codes from the header. Its own checks are STEPS, one
+per numbered step, run in that order, and it fails unless STEPS names the
+same results as the header, step for step. So an order changed in the
+header, in the model or (through the reject-pair-* vectors, which hold the
+faults of two neighbouring steps) in the verifier without the others fails
+this test.
 
-    python3 model.py ledger/vectors/v2.json
+It decodes every wire with its own reader and applies every check of
+demos_ledger_check_move except the signature itself. It requires the
+vector's code wherever that code comes from those checks. A vector
+rejected for its signature must pass them all, as must an accepted one,
+whose identifiers (move ID, witness hash, output IDs) and outputs the model
+recomputes. For the accepted vectors it also recomputes the file's
+derivations: the chain IDs, the key seeds, each record's unit ID and nonce
+hash. Only Python's hashlib is used; there is no ML-DSA or SLH-DSA here, so
+the signatures are left to the C tests.
+
+    python3 model.py ledger/vectors/v2.json [include/demos_ledger.h]
 """
 
 import hashlib
 import json
+from pathlib import Path
+import re
 import sys
 
 MAGIC, VERSION, HEADER = b"PL", 2, 56
@@ -24,23 +35,14 @@ MAX_AMOUNT, MAX_EXPIRY = 1 << 62, 86400000
 # suite: (public key bytes, signature bytes, usable in a move)
 SUITES = {1: (1952, 3309, True), 2: (48, 16224, True), 3: (2592, 4627, True),
           4: (64, 29792, True), 5: (1312, 2420, False)}
-CODES = {
-    "ok": 0, "policy": -2, "size": -3, "truncated": -4, "trailing": -5, "magic": -6,
-    "version": -7, "kind_unknown": -8, "kind_disabled": -9, "kind_unsupported": -10,
-    "chain": -11, "too_many_inputs": -12, "too_many_outputs": -13, "extra_too_long": -14,
-    "no_inputs": -15, "no_outputs": -16, "extra": -17, "suite_unknown": -18,
-    "suite_not_ledger": -19, "spend_suite_disabled": -20, "receive_suite_disabled": -21,
-    "output_type": -22, "amount": -23, "amount_rule": -24, "duplicate_input": -25,
-    "duplicate_output": -26, "expiry_zero": -27, "expired": -28, "expiry_too_far": -29,
-    "auth_count": -30, "auth_mismatch": -31, "auth_amount": -32, "conservation": -33,
-    "opening": -34, "signature": -35,
-}
 
 
 class Reject(Exception):
+    """A check failed; reason is a result's name in the header (TRUNCATED, ...)."""
+
     def __init__(self, reason):
         super().__init__(reason)
-        self.code = CODES[reason]
+        self.reason = reason
 
 
 def th(tag, data):
@@ -60,13 +62,31 @@ def bit(n):
     return 1 << (n - 1)
 
 
-class Reader:
-    def __init__(self, wire):
-        self.wire, self.at = wire, 0
+def documented(header):
+    """The header's result codes by name, and its numbered check order."""
+    text = header.read_text()
+    codes = {name: int(value) for name, value in
+             re.findall(r"DEMOS_LEDGER_(?:E_)?(\w+) = (-?\d+)", text)}
+    start, end = text.find("check order:"), text.find("end of the check order.")
+    if start < 0 or end < start:
+        sys.exit(f"FAIL: {header} has no check order")
+    steps = re.findall(r"^\s*\*\s+(\d+)\.\s+([A-Z_]+(?:, [A-Z_]+)*):",
+                       text[start:end], re.M)
+    if [int(number) for number, _ in steps] != list(range(1, len(steps) + 1)):
+        sys.exit(f"FAIL: the steps of {header}'s check order are not numbered 1 to n")
+    return codes, [tuple(names.split(", ")) for _, names in steps]
+
+
+class Move:
+    """What the steps have read so far."""
+
+    def __init__(self, policy, now, auths, wire):
+        self.policy, self.now, self.auths, self.wire, self.at = policy, now, auths, wire, 0
+        self.chain = bytes.fromhex(policy["chain_id"])
 
     def take(self, n):
         if n > len(self.wire) - self.at:
-            raise Reject("truncated")
+            raise Reject("TRUNCATED")
         piece = self.wire[self.at:self.at + n]
         self.at += n
         return piece
@@ -77,119 +97,270 @@ class Reader:
 
 def suite_in_moves(suite):
     if suite not in SUITES:
-        raise Reject("suite_unknown")
+        raise Reject("SUITE_UNKNOWN")
     if not SUITES[suite][2]:
-        raise Reject("suite_not_ledger")
+        raise Reject("SUITE_NOT_LEDGER")
+
+
+def s_arguments(m):
+    """The vectors cannot hold a NULL pointer: nothing to check here."""
+
+
+def s_policy(m):
+    p = m.policy
+    if (p["spend_suites"] | p["receive_suites"]) & ~0xF or p["kinds"] & ~0x1FF \
+            or p["amount_rule"] > 2 or not 1 <= int(p["max_expiry_ms"]) <= MAX_EXPIRY:
+        raise Reject("POLICY")
+
+
+def s_size(m):
+    if len(m.wire) > MAX_WIRE:
+        raise Reject("SIZE")
+
+
+def s_header(m):
+    h = m.h = m.take(HEADER)
+    m.kind, m.chain_id = h[3], h[4:36]
+    m.expiry, m.fee = int.from_bytes(h[36:44], "big"), int.from_bytes(h[44:52], "big")
+    m.n_in, m.n_out, m.extra_len = h[52], h[53], int.from_bytes(h[54:56], "big")
+
+
+def s_magic(m):
+    if m.h[:2] != MAGIC:
+        raise Reject("MAGIC")
+
+
+def s_version(m):
+    if m.h[2] != VERSION:
+        raise Reject("VERSION")
+
+
+def s_kind_known(m):
+    if not 1 <= m.kind <= 9:
+        raise Reject("KIND_UNKNOWN")
+
+
+def s_inputs_counted(m):
+    if m.n_in > MAX_INPUTS:
+        raise Reject("TOO_MANY_INPUTS")
+
+
+def s_outputs_counted(m):
+    if m.n_out > MAX_OUTPUTS:
+        raise Reject("TOO_MANY_OUTPUTS")
+
+
+def s_extra_bounded(m):
+    if m.extra_len > MAX_EXTRA:
+        raise Reject("EXTRA_TOO_LONG")
+
+
+def s_kind_enabled(m):
+    if not m.policy["kinds"] & bit(m.kind):
+        raise Reject("KIND_DISABLED")
+
+
+def s_kind_supported(m):
+    if m.kind != 1:
+        raise Reject("KIND_UNSUPPORTED")
+
+
+def s_chain(m):
+    if m.chain_id != m.chain:
+        raise Reject("CHAIN")
+
+
+def s_some_inputs(m):
+    if m.n_in == 0:
+        raise Reject("NO_INPUTS")
+
+
+def s_some_outputs(m):
+    if m.n_out == 0:
+        raise Reject("NO_OUTPUTS")
+
+
+def s_no_extra(m):
+    if m.extra_len != 0:
+        raise Reject("EXTRA")
+
+
+def s_lists(m):
+    m.inputs, m.outputs = [], []
+    for _ in range(m.n_in):
+        unit = m.take(64)
+        suite = m.number(1)
+        suite_in_moves(suite)
+        nonce_hash = m.take(64)
+        m.inputs.append((unit, suite, nonce_hash, m.take(SUITES[suite][0])))
+    for _ in range(m.n_out):
+        kind = m.number(1)
+        if kind == 1:
+            target = bytes(64)
+        elif kind == 2:
+            target = m.take(64)
+        else:
+            raise Reject("OUTPUT_TYPE")
+        suite = m.number(1)
+        suite_in_moves(suite)
+        m.outputs.append((kind, suite, m.take(64), target, m.number(8)))
+    m.take(m.extra_len)
+    m.body = m.wire[:m.at]
+    for (_, suite, _, _) in m.inputs:
+        m.take(SUITES[suite][1])
+    m.witness = m.wire[len(m.body):m.at]
+
+
+def s_trailing(m):
+    if m.at != len(m.wire):
+        raise Reject("TRAILING")
+
+
+def s_input_suites(m):
+    if any(not m.policy["spend_suites"] & bit(suite) for (_, suite, _, _) in m.inputs):
+        raise Reject("SPEND_SUITE_DISABLED")
+
+
+def s_output_suites(m):
+    for (kind, suite, _, _, _) in m.outputs:
+        if kind == 2 and not m.policy["spend_suites"] & bit(suite):
+            raise Reject("SPEND_SUITE_DISABLED")
+        if kind == 1 and not m.policy["receive_suites"] & bit(suite):
+            raise Reject("RECEIVE_SUITE_DISABLED")
+
+
+def s_amounts(m):
+    rule = m.policy["amount_rule"]
+    for (_, _, _, _, amount) in m.outputs:
+        if not 1 <= amount <= MAX_AMOUNT:
+            raise Reject("AMOUNT")
+        if rule == 1 and amount & (amount - 1) or rule == 2 and amount != 1:
+            raise Reject("AMOUNT_RULE")
+
+
+def s_distinct_inputs(m):
+    if len({unit for (unit, _, _, _) in m.inputs}) != len(m.inputs):
+        raise Reject("DUPLICATE_INPUT")
+
+
+def s_distinct_outputs(m):
+    if len({commitment for (_, _, commitment, _, _) in m.outputs}) != len(m.outputs):
+        raise Reject("DUPLICATE_OUTPUT")
+
+
+def s_expiry_set(m):
+    if m.expiry == 0:
+        raise Reject("EXPIRY_ZERO")
+
+
+def s_not_expired(m):
+    if m.expiry < m.now:
+        raise Reject("EXPIRED")
+
+
+def s_expiry_near(m):
+    if m.expiry - m.now > int(m.policy["max_expiry_ms"]):
+        raise Reject("EXPIRY_TOO_FAR")
+
+
+def s_record_count(m):
+    if len(m.auths) != len(m.inputs):
+        raise Reject("AUTH_COUNT")
+
+
+def s_records(m):
+    for auth, (unit, suite, _, _) in zip(m.auths, m.inputs):
+        if auth["kind"] != 1 or bytes.fromhex(auth["id"]) != unit or auth["suite"] != suite:
+            raise Reject("AUTH_MISMATCH")
+        if not 1 <= int(auth["amount"]) <= MAX_AMOUNT:
+            raise Reject("AUTH_AMOUNT")
+
+
+def s_conservation(m):
+    if sum(int(a["amount"]) for a in m.auths) != sum(o[4] for o in m.outputs) + m.fee:
+        raise Reject("CONSERVATION")
+
+
+def s_openings(m):
+    for auth, (unit, suite, nonce_hash, public_key) in zip(m.auths, m.inputs):
+        opened = th("p2party/ledger/v2/owner", m.chain + bytes([suite]) + nonce_hash
+                    + hashlib.sha512(public_key).digest())
+        if opened != bytes.fromhex(auth["commitment"]):
+            raise Reject("OPENING")
+
+
+def s_signatures(m):
+    """Left to the C tests: no ML-DSA or SLH-DSA here."""
+
+
+# The model's checks, one per step of the header's check order, run in this
+# order; each may give only the results it names.
+STEPS = [
+    (("ARGUMENT",), s_arguments),
+    (("POLICY",), s_policy),
+    (("SIZE",), s_size),
+    (("TRUNCATED",), s_header),
+    (("MAGIC",), s_magic),
+    (("VERSION",), s_version),
+    (("KIND_UNKNOWN",), s_kind_known),
+    (("TOO_MANY_INPUTS",), s_inputs_counted),
+    (("TOO_MANY_OUTPUTS",), s_outputs_counted),
+    (("EXTRA_TOO_LONG",), s_extra_bounded),
+    (("KIND_DISABLED",), s_kind_enabled),
+    (("KIND_UNSUPPORTED",), s_kind_supported),
+    (("CHAIN",), s_chain),
+    (("NO_INPUTS",), s_some_inputs),
+    (("NO_OUTPUTS",), s_some_outputs),
+    (("EXTRA",), s_no_extra),
+    (("TRUNCATED", "SUITE_UNKNOWN", "SUITE_NOT_LEDGER", "OUTPUT_TYPE"), s_lists),
+    (("TRAILING",), s_trailing),
+    (("SPEND_SUITE_DISABLED",), s_input_suites),
+    (("SPEND_SUITE_DISABLED", "RECEIVE_SUITE_DISABLED"), s_output_suites),
+    (("AMOUNT", "AMOUNT_RULE"), s_amounts),
+    (("DUPLICATE_INPUT",), s_distinct_inputs),
+    (("DUPLICATE_OUTPUT",), s_distinct_outputs),
+    (("EXPIRY_ZERO",), s_expiry_set),
+    (("EXPIRED",), s_not_expired),
+    (("EXPIRY_TOO_FAR",), s_expiry_near),
+    (("AUTH_COUNT",), s_record_count),
+    (("AUTH_MISMATCH", "AUTH_AMOUNT"), s_records),
+    (("CONSERVATION",), s_conservation),
+    (("OPENING",), s_openings),
+    (("SIGNATURE", "PROVIDER"), s_signatures),
+]
 
 
 def check(policy, now, auths, wire):
-    """Returns the decoded move, or raises Reject; never checks signatures."""
-    chain = bytes.fromhex(policy["chain_id"])
-    spend, receive = policy["spend_suites"], policy["receive_suites"]
-    if (spend | receive) & ~0xF or policy["kinds"] & ~0x1FF or policy["amount_rule"] > 2 \
-            or not 1 <= int(policy["max_expiry_ms"]) <= MAX_EXPIRY:
-        raise Reject("policy")
-    if len(wire) > MAX_WIRE:
-        raise Reject("size")
-    r = Reader(wire)
-    header = r.take(HEADER)
-    if header[:2] != MAGIC:
-        raise Reject("magic")
-    if header[2] != VERSION:
-        raise Reject("version")
-    kind = header[3]
-    if not 1 <= kind <= 9:
-        raise Reject("kind_unknown")
-    expiry, fee = int.from_bytes(header[36:44], "big"), int.from_bytes(header[44:52], "big")
-    n_in, n_out, extra_len = header[52], header[53], int.from_bytes(header[54:56], "big")
-    if n_in > MAX_INPUTS:
-        raise Reject("too_many_inputs")
-    if n_out > MAX_OUTPUTS:
-        raise Reject("too_many_outputs")
-    if extra_len > MAX_EXTRA:
-        raise Reject("extra_too_long")
-    if not policy["kinds"] & bit(kind):
-        raise Reject("kind_disabled")
-    if kind != 1:
-        raise Reject("kind_unsupported")
-    if header[4:36] != chain:
-        raise Reject("chain")
-    if n_in == 0:
-        raise Reject("no_inputs")
-    if n_out == 0:
-        raise Reject("no_outputs")
-    if extra_len != 0:
-        raise Reject("extra")
-
-    inputs, outputs = [], []
-    for _ in range(n_in):
-        unit = r.take(64)
-        suite = r.number(1)
-        suite_in_moves(suite)
-        nonce_hash = r.take(64)
-        inputs.append((unit, suite, nonce_hash, r.take(SUITES[suite][0])))
-    for _ in range(n_out):
-        kind_of_output = r.number(1)
-        if kind_of_output == 1:
-            target = bytes(64)
-        elif kind_of_output == 2:
-            target = r.take(64)
-        else:
-            raise Reject("output_type")
-        suite = r.number(1)
-        suite_in_moves(suite)
-        outputs.append((kind_of_output, suite, r.take(64), target, r.number(8)))
-    r.take(extra_len)
-    body_len = r.at
-    signatures = [r.take(SUITES[suite][1]) for (_, suite, _, _) in inputs]
-    if r.at != len(wire):
-        raise Reject("trailing")
-
-    if any(not spend & bit(suite) for (_, suite, _, _) in inputs):
-        raise Reject("spend_suite_disabled")
-    for (kind_of_output, suite, _, _, _) in outputs:
-        if kind_of_output == 2 and not spend & bit(suite):
-            raise Reject("spend_suite_disabled")
-        if kind_of_output == 1 and not receive & bit(suite):
-            raise Reject("receive_suite_disabled")
-    for (_, _, _, _, amount) in outputs:
-        if not 1 <= amount <= MAX_AMOUNT:
-            raise Reject("amount")
-        if policy["amount_rule"] == 1 and amount & (amount - 1) \
-                or policy["amount_rule"] == 2 and amount != 1:
-            raise Reject("amount_rule")
-    if len({unit for (unit, _, _, _) in inputs}) != len(inputs):
-        raise Reject("duplicate_input")
-    if len({commitment for (_, _, commitment, _, _) in outputs}) != len(outputs):
-        raise Reject("duplicate_output")
-    if expiry == 0:
-        raise Reject("expiry_zero")
-    if expiry < now:
-        raise Reject("expired")
-    if expiry - now > int(policy["max_expiry_ms"]):
-        raise Reject("expiry_too_far")
-    if len(auths) != len(inputs):
-        raise Reject("auth_count")
-    for auth, (unit, suite, _, _) in zip(auths, inputs):
-        if auth["kind"] != 1 or bytes.fromhex(auth["id"]) != unit or auth["suite"] != suite:
-            raise Reject("auth_mismatch")
-        if not 1 <= int(auth["amount"]) <= MAX_AMOUNT:
-            raise Reject("auth_amount")
-    if sum(int(a["amount"]) for a in auths) != sum(o[4] for o in outputs) + fee:
-        raise Reject("conservation")
-    for auth, (unit, suite, nonce_hash, public_key) in zip(auths, inputs):
-        opened = th("p2party/ledger/v2/owner", chain + bytes([suite]) + nonce_hash
-                    + hashlib.sha512(public_key).digest())
-        if opened != bytes.fromhex(auth["commitment"]):
-            raise Reject("opening")
-    return kind, expiry, fee, inputs, outputs, wire[:body_len], wire[body_len:], signatures
+    """Runs STEPS in order; returns the move, or raises the first Reject."""
+    m = Move(policy, now, auths, wire)
+    for names, step in STEPS:
+        try:
+            step(m)
+        except Reject as reject:
+            if reject.reason not in names:
+                sys.exit(f"FAIL: model step {step.__name__} gave {reject.reason}, "
+                         f"which is not among its results {names}")
+            raise
+    return m
 
 
-def main(path):
+def main(path, header):
+    codes, order = documented(header)
+    failures = []
+    mine = [names for names, _ in STEPS]
+    if mine != order:
+        first = next((i for i, (a, b) in enumerate(zip(mine, order)) if a != b),
+                     min(len(mine), len(order)))
+        sys.exit(f"FAIL: the model's check order and the header's differ at step "
+                 f"{first + 1}: the model has {mine[first] if first < len(mine) else 'nothing'}, "
+                 f"the header {order[first] if first < len(order) else 'nothing'}")
+    for names in order:
+        for name in names:
+            if name not in codes:
+                failures.append(f"the header's check order names {name}, which is no result")
+
     with open(path) as f:
         document = json.load(f)
-    failures = []
-
     for index, chain in enumerate(document["chains"]):
         if bytes.fromhex(chain) != fixture_bytes("chain", index, 32):
             failures.append(f"chain {index} is not fixture_bytes(chain, {index})")
@@ -201,22 +372,24 @@ def main(path):
         if len(key["public_key"]) // 2 != SUITES[suite][0]:
             failures.append(f"key {key['name']}: the public key has the wrong length")
 
-    accepted = signature_stage = 0
+    accepted = signature_stage = pairs = 0
     for v in document["vectors"]:
         name, code, wire = v["name"], v["code"], bytes.fromhex(v["wire"])
+        pairs += name.startswith("reject-pair-")
+        if code != codes.get("OK" if v["expect"] == "accept" else v["expect"][len("DEMOS_LEDGER_E_"):]):
+            failures.append(f"{name}: its code {code} is not the header's {v['expect']}")
         # Rejected vectors may carry a record for another unit on purpose.
         for auth in v["auths"] if code == 0 else []:
             if bytes.fromhex(auth["id"]) != fixture_bytes("unit", auth["unit"], 64):
                 failures.append(f"{name}: a record's unit ID is not fixture_bytes(unit, u)")
         try:
-            kind, expiry, fee, inputs, outputs, body, witness, _ = check(
-                v["policy"], int(v["now_ms"]), v["auths"], wire)
+            m = check(v["policy"], int(v["now_ms"]), v["auths"], wire)
         except Reject as reject:
-            if reject.code != code:
-                failures.append(f"{name}: the model rejects it as {reject} ({reject.code}), "
-                                f"the vector says {v['expect']} ({code})")
+            if codes[reject.reason] != code:
+                failures.append(f"{name}: the model rejects it as {reject.reason} "
+                                f"({codes[reject.reason]}), the vector says {v['expect']} ({code})")
             continue
-        if code == CODES["signature"]:
+        if code == codes["SIGNATURE"]:
             signature_stage += 1
             continue
         if code != 0:
@@ -224,33 +397,35 @@ def main(path):
                             f"{v['expect']}")
             continue
         accepted += 1
-        result, move_id = v["result"], th("p2party/ledger/v2/move-id", body)
-        for (unit, _, nonce_hash, _), auth in zip(inputs, v["auths"]):
+        result, move_id = v["result"], th("p2party/ledger/v2/move-id", m.body)
+        for (unit, _, nonce_hash, _), auth in zip(m.inputs, v["auths"]):
             nonce = fixture_bytes("nonce", auth["unit"], 32)
             if hashlib.sha512(nonce).digest() != nonce_hash:
                 failures.append(f"{name}: an input's nonce hash is not SHA-512(fixture nonce)")
         want = {
-            "kind": kind, "move_id": move_id.hex(),
-            "witness_hash": th("p2party/ledger/v2/witness", witness).hex(),
-            "expiry_ms": str(expiry), "fee": str(fee), "body_len": len(body),
-            "input_ids": [unit.hex() for (unit, _, _, _) in inputs],
+            "kind": m.kind, "move_id": move_id.hex(),
+            "witness_hash": th("p2party/ledger/v2/witness", m.witness).hex(),
+            "expiry_ms": str(m.expiry), "fee": str(m.fee), "body_len": len(m.body),
+            "input_ids": [unit.hex() for (unit, _, _, _) in m.inputs],
             "outputs": [{"type": t, "suite": s, "commitment": c.hex(), "target": g.hex(),
                          "amount": str(a),
                          "id": th("p2party/ledger/v2/output-id",
                                   move_id + i.to_bytes(2, "big")).hex()}
-                        for i, (t, s, c, g, a) in enumerate(outputs)],
+                        for i, (t, s, c, g, a) in enumerate(m.outputs)],
         }
         if want != result:
             failures.append(f"{name}: the model's result differs from the vector's")
 
     if failures:
         sys.exit("\n".join(f"FAIL: {failure}" for failure in failures))
-    print(f"PASS: the model agrees with all {len(document['vectors'])} vectors: "
-          f"{accepted} accepted with the same identifiers, {signature_stage} rejected "
-          f"only by their signature, every other rejection for its own reason; the "
-          f"chains, {len(document['keys'])} key seeds, unit IDs and nonce hashes are "
-          f"the documented derivations")
+    print(f"PASS: the model runs the header's {len(order)}-step check order and agrees "
+          f"with all {len(document['vectors'])} vectors ({pairs} with two faults): "
+          f"{accepted} accepted with the same identifiers, {signature_stage} rejected only "
+          f"by their signature, every other rejection for its own reason; the chains, "
+          f"{len(document['keys'])} key seeds, unit IDs and nonce hashes are the "
+          f"documented derivations")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    main(sys.argv[1], Path(sys.argv[2]) if len(sys.argv) > 2
+         else Path(__file__).resolve().parents[2] / "include" / "demos_ledger.h")
