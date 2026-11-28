@@ -75,3 +75,38 @@ jobs:
         run: cmake --build build --parallel 2 --target proof_fuzz merkle_fuzz shamir_fuzz decrypt_fuzz
       - name: Run each harness 20,000 times from its seed corpus
         run: ctest --test-dir build --output-on-failure --tests-regex '^fuzz_'
+
+  wasm:
+    name: WebAssembly (Emscripten 7.0.1, Node)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Checkout emsdk 7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: emscripten-core/emsdk
+          ref: a7c808831a666cc903fedb906c171a718cd97341 # 7.0.1
+          path: emsdk
+          persist-credentials: false
+      - name: Install Emscripten 7.0.1
+        run: |
+          ./emsdk/emsdk install 7.0.1
+          ./emsdk/emsdk activate 7.0.1
+      - name: Configure and build without warnings
+        run: |
+          source ./emsdk/emsdk_env.sh
+          emcmake cmake -S . -B build-wasm -DCMAKE_BUILD_TYPE=Release > configure.log 2>&1 || { cat configure.log; exit 1; }
+          cmake --build build-wasm --parallel 2 > build.log 2>&1 || { cat configure.log build.log; exit 1; }
+          cat configure.log build.log
+          if grep -inE "warning" configure.log build.log; then
+            echo "The WebAssembly build printed warnings"
+            exit 1
+          fi
+      - name: Run every suite under Node
+        run: |
+          source ./emsdk/emsdk_env.sh
+          ctest --test-dir build-wasm --output-on-failure
