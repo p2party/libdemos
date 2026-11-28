@@ -17,8 +17,8 @@
  * guarded key memory cannot be allocated; -3 if the secret key cannot be
  * converted; -4 if its X25519 public key cannot be derived; -5 if the
  * receiver's public key is not a valid Ed25519 point; -6 if the key exchange
- * fails; -7 if the AEAD call fails. encrypted is untouched on -1 to -6 and
- * wiped on -7.
+ * fails; -7 if the AEAD call fails; -8 if libsodium cannot be initialised.
+ * encrypted is untouched except on -7, when it is wiped.
  */
 int
 encrypt_chachapoly_asymmetric(
@@ -29,6 +29,7 @@ encrypt_chachapoly_asymmetric(
     uint8_t *encrypted)
 {
   if (DATA_LEN > UINT_MAX - DEMOS_AEAD_OVERHEAD) return -1;
+  if (demos_init() != 0) return -8;
 
   const size_t ENCRYPTED_LEN = (size_t)DATA_LEN + DEMOS_AEAD_OVERHEAD;
   uint8_t sender_x25519_pk[crypto_scalarmult_curve25519_BYTES];

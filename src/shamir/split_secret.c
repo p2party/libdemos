@@ -1,44 +1,54 @@
-#include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "../../libsodium/src/libsodium/include/sodium/randombytes.h"
 
 #include "../utils/utils.h"
 #include "shamir.h"
 
+/**
+ * Splits SECRET_LEN bytes into SHARES_LEN shares of SECRET_LEN + 1 bytes;
+ * any THRESHOLD of them restore the secret. Each secret byte gets its own
+ * polynomial with THRESHOLD - 1 random coefficients. The last byte of share
+ * j is its x coordinate, j + 1.
+ *
+ * Returns 0; -1 if THRESHOLD < 2; -2 if SHARES_LEN < THRESHOLD; -3 if
+ * SHARES_LEN > 255; -4 if SHARES_LEN * (SECRET_LEN + 1) exceeds UINT_MAX;
+ * -5 if libsodium cannot be initialised. The polynomials are wiped.
+ */
 int
 split_secret(const unsigned int SHARES_LEN, const unsigned int THRESHOLD,
-             const unsigned int SECRET_LEN, const uint8_t secret[SECRET_LEN],
-             uint8_t shares[SHARES_LEN * (SECRET_LEN + 1)])
+             const unsigned int SECRET_LEN, const uint8_t *secret,
+             uint8_t *shares)
 {
-  size_t i, j;
-
   if (SHARES_LEN > FIELD - 1) return -3;
   if (SHARES_LEN < THRESHOLD) return -2;
   if (THRESHOLD < 2) return -1;
+  if (!shamir_sizes_fit(SHARES_LEN, SECRET_LEN)) return -4;
+  if (demos_init() != 0) return -5;
 
-  uint8_t *coefficients = malloc(sizeof(uint8_t[THRESHOLD]));
-  if (coefficients == NULL) return -4;
+  const size_t SHARE_LEN = (size_t)SECRET_LEN + 1;
 
-  for (i = 0; i < SECRET_LEN; i++)
+  // THRESHOLD <= SHARES_LEN <= 255, so one polynomial always fits.
+  uint8_t coefficients[FIELD - 1];
+
+  for (size_t i = 0; i < SECRET_LEN; i++)
   {
-    random_bytes(THRESHOLD, coefficients);
+    randombytes_buf(&coefficients[1], THRESHOLD - 1);
     coefficients[0] = secret[i];
 
-    for (j = 0; j < SHARES_LEN; j++)
+    for (size_t j = 0; j < SHARES_LEN; j++)
     {
-      /* shares[j * (SECRET_LEN + 1) + i] */
-      /* = evaluate(THRESHOLD, coefficients, j + 1); */
-
-      shares[j * (SECRET_LEN + 1) + i]
-          = evaluate(THRESHOLD, coefficients, j + 1);
-
-      if (i == SECRET_LEN - 1)
-      {
-        /* shares[j * (SECRET_LEN + 1) + SECRET_LEN] = j + 1; */
-        shares[j * (SECRET_LEN + 1) + SECRET_LEN] = j + 1;
-      }
+      shares[j * SHARE_LEN + i] = evaluate(THRESHOLD, coefficients, j + 1);
     }
   }
 
-  free(coefficients);
+  for (size_t j = 0; j < SHARES_LEN; j++)
+  {
+    shares[j * SHARE_LEN + SECRET_LEN] = (uint8_t)(j + 1);
+  }
+
+  demos_wipe(coefficients, sizeof coefficients);
 
   return 0;
 }

@@ -1,42 +1,23 @@
-#include <math.h>
+#include <stdint.h>
 
 #include "utils.h"
 
+/* Writes a uniformly random integer in [MIN, MAX) to number. The range may
+ * span every int (up to 2^32 - 1 values); libsodium's randombytes_uniform
+ * rejects the biased tail, and no floating point is involved.
+ *
+ * Returns 0, -1 if MIN >= MAX and -2 if libsodium cannot be initialised.
+ * number is written only on success. */
 int
-random_number_in_range(const int MIN, const int MAX)
+random_number_in_range(const int MIN, const int MAX, int *number)
 {
-  size_t i;
+  if (MIN >= MAX) return -1;
+  if (demos_init() != 0) return -2;
 
-  const unsigned int RANGE = MAX - MIN;
-  const unsigned int BYTES_NEEDED = ceil(log2(RANGE) / 8);
-  const unsigned int MAX_RANGE = pow(pow(2, 8), BYTES_NEEDED);
-  const unsigned int EXTENDED_RANGE = floor(MAX_RANGE / RANGE) * RANGE;
+  const uint32_t RANGE = (uint32_t)((int64_t)MAX - (int64_t)MIN);
+  const uint32_t offset = randombytes_uniform(RANGE);
 
-  uint8_t *randomBytes = (uint8_t *)malloc(sizeof(uint8_t[BYTES_NEEDED]));
-  if (randomBytes == NULL) return -1;
+  *number = (int)((int64_t)MIN + offset);
 
-  int randomInteger = EXTENDED_RANGE;
-  while (randomInteger >= EXTENDED_RANGE)
-  {
-    random_bytes(BYTES_NEEDED, randomBytes);
-
-    randomInteger = 0;
-    for (i = 0; i < BYTES_NEEDED; i++)
-    {
-      randomInteger <<= 8;
-      randomInteger += randomBytes[i];
-    }
-
-    if (randomInteger < EXTENDED_RANGE)
-    {
-      free(randomBytes);
-      randomInteger %= RANGE;
-
-      return MIN + randomInteger;
-    }
-  }
-
-  free(randomBytes);
-
-  return randomInteger;
+  return 0;
 }

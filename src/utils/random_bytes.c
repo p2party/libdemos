@@ -64,10 +64,14 @@ randombytes(unsigned char *const buf, const unsigned long long buf_len)
 
 #endif
 
+/* Fills SIZE bytes from the system generator. Returns 0, or -1 if libsodium
+ * cannot be initialised (array is then untouched). */
 int
-random_bytes(const unsigned int SIZE, uint8_t array[SIZE])
+random_bytes(const unsigned int SIZE, uint8_t *array)
 {
-  randombytes(array, SIZE);
+  if (demos_init() != 0) return -1;
+
+  if (SIZE > 0) randombytes_buf(array, SIZE);
 
   return 0;
 }

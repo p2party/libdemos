@@ -7,7 +7,8 @@
  * Root of the RFC 9162 tree over LEAVES_LEN 64-byte leaves. No leaves give
  * SHA-512 of the empty string, and leaves may then be NULL.
  *
- * Returns 0, or -1 if LEAVES_LEN * 64 bytes cannot be addressed.
+ * Returns 0, or -1 if LEAVES_LEN is above DEMOS_MERKLE_MAX_LEAVES (the
+ * leaves would not fit in UINT_MAX bytes).
  */
 int
 get_merkle_root(const unsigned int LEAVES_LEN, const uint8_t *leaves,
@@ -15,7 +16,7 @@ get_merkle_root(const unsigned int LEAVES_LEN, const uint8_t *leaves,
 {
   static const uint8_t empty[1] = { 0 };
 
-  if ((size_t)LEAVES_LEN > SIZE_MAX / DEMOS_MERKLE_HASH_BYTES) return -1;
+  if (LEAVES_LEN > DEMOS_MERKLE_MAX_LEAVES) return -1;
 
   if (LEAVES_LEN == 0)
   {

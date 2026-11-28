@@ -2,16 +2,29 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+#include "../../libsodium/src/libsodium/include/sodium/core.h"
 #include "../../libsodium/src/libsodium/include/sodium/utils.h"
 
-/* Every heap allocation in the library goes through these two functions.
- * Secret material lives in sodium_malloc memory and is wiped before it is
- * released. Builds with DEMOS_TESTING can make any allocation fail, so the
- * tests reach every allocation-failure path. */
+/* Initialisation, wiping and the library's only heap allocation.
+ *
+ * demos_init() runs sodium_init() before the first use of the random number
+ * generator, the guarded allocator or Argon2. sodium_init() is idempotent and
+ * thread-safe, and every entry point that needs it calls it and reports a
+ * failure through its return code.
+ *
+ * demos_wipe() clears secret material with sodium_memzero. Secret material
+ * lives on the stack or in sodium_malloc memory and is wiped on every return
+ * path.
+ *
+ * Builds with DEMOS_TESTING can make any allocation fail, count allocations
+ * that are not freed, and count the bytes wiped, so the tests reach every
+ * failure path and see that secrets are cleared on it. */
 
 #ifdef DEMOS_TESTING
 static long demos_testing_failing_allocation = -1;
 static unsigned long demos_testing_allocations = 0;
+static long demos_testing_outstanding = 0;
+static unsigned long demos_testing_wiped = 0;
 
 /* The allocation with this zero-based index, counted from this call, fails.
  * A negative index lets every allocation succeed. */
@@ -28,7 +41,40 @@ demos_testing_allocation_count(void)
 {
   return demos_testing_allocations;
 }
+
+/* Allocations made and not yet freed. */
+long
+demos_testing_outstanding_allocations(void)
+{
+  return demos_testing_outstanding;
+}
+
+/* Bytes of secret material wiped since the last call; resets the count. */
+unsigned long
+demos_testing_take_wiped_bytes(void)
+{
+  const unsigned long wiped = demos_testing_wiped;
+  demos_testing_wiped = 0;
+
+  return wiped;
+}
 #endif
+
+static int
+demos_init(void)
+{
+  return sodium_init() < 0 ? -1 : 0;
+}
+
+static void
+demos_wipe(void *const pointer, const size_t size)
+{
+  sodium_memzero(pointer, size);
+
+#ifdef DEMOS_TESTING
+  demos_testing_wiped += size;
+#endif
+}
 
 static void *
 demos_secure_alloc(const size_t size)
@@ -40,7 +86,13 @@ demos_secure_alloc(const size_t size)
     return NULL;
 #endif
 
-  return sodium_malloc(size);
+  void *pointer = sodium_malloc(size);
+
+#ifdef DEMOS_TESTING
+  if (pointer != NULL) demos_testing_outstanding++;
+#endif
+
+  return pointer;
 }
 
 static void
@@ -48,6 +100,10 @@ demos_secure_free(void *pointer, const size_t size)
 {
   if (pointer == NULL) return;
 
-  sodium_memzero(pointer, size);
+  demos_wipe(pointer, size);
   sodium_free(pointer);
+
+#ifdef DEMOS_TESTING
+  demos_testing_outstanding--;
+#endif
 }

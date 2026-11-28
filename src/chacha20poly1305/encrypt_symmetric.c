@@ -5,8 +5,9 @@
  * DATA_LEN + 40 bytes and must not overlap data. The nonce is drawn from the
  * system generator straight into encrypted; nothing is allocated.
  *
- * Returns 0 on success, -1 if DATA_LEN + 40 exceeds UINT_MAX and -2 if the
- * AEAD call fails, in which case encrypted is wiped.
+ * Returns 0 on success, -1 if DATA_LEN + 40 exceeds UINT_MAX, -2 if the AEAD
+ * call fails, in which case encrypted is wiped, and -3 if libsodium cannot be
+ * initialised.
  */
 int
 encrypt_chachapoly_symmetric(
@@ -16,6 +17,7 @@ encrypt_chachapoly_symmetric(
     uint8_t *encrypted)
 {
   if (DATA_LEN > UINT_MAX - DEMOS_AEAD_OVERHEAD) return -1;
+  if (demos_init() != 0) return -3;
 
   const size_t ENCRYPTED_LEN = (size_t)DATA_LEN + DEMOS_AEAD_OVERHEAD;
   unsigned long long CIPHERTEXT_LEN = 0;

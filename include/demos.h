@@ -38,19 +38,33 @@ extern "C"
 #include "../libsodium/src/libsodium/include/sodium/crypto_scalarmult_curve25519.h"
 #include "../libsodium/src/libsodium/include/sodium/crypto_sign_ed25519.h"
 
+  /* Every function returns 0 (or, for verify_proof and get_merkle_proof, a
+   * non-negative result) on success and a negative code on failure. A
+   * function that needs libsodium's generator, guarded allocator or Argon2
+   * initialises libsodium first and reports a failure to do so. Buffers of
+   * zero length may be NULL. Lengths are unsigned int; a request whose
+   * output would not fit in UINT_MAX bytes is rejected. */
+
+  /* Returns 0, or -1 if libsodium cannot be initialised. */
   DEMOS_PUBLIC int random_bytes(const unsigned int SIZE, uint8_t array[SIZE]);
 
-  DEMOS_PUBLIC int random_number_in_range(const int MIN, const int MAX);
+  /* Writes a uniform random integer in [MIN, MAX) to number. Returns 0, -1
+   * if MIN >= MAX, -2 if libsodium cannot be initialised. */
+  DEMOS_PUBLIC int random_number_in_range(const int MIN, const int MAX,
+                                          int *number);
 
   DEMOS_PUBLIC int sha512(const unsigned int DATA_LEN,
                           const uint8_t data[DATA_LEN],
                           uint8_t hash[crypto_hash_sha512_BYTES]);
 
+  /* Argon2id with the interactive limits. Returns 0, -1 if libsodium cannot
+   * be initialised, -2 if Argon2id fails. */
   DEMOS_PUBLIC int argon2(const unsigned int MNEMONIC_LEN,
                           uint8_t seed[crypto_sign_ed25519_SEEDBYTES],
                           const char mnemonic[MNEMONIC_LEN],
                           const uint8_t salt[crypto_pwhash_argon2id_SALTBYTES]);
 
+  /* Returns 0, or -1 if libsodium cannot be initialised. */
   DEMOS_PUBLIC int
   keypair(uint8_t public_key[crypto_sign_ed25519_PUBLICKEYBYTES],
           uint8_t secret_key[crypto_sign_ed25519_SECRETKEYBYTES]);
@@ -88,19 +102,21 @@ extern "C"
    * encrypt_chachapoly_asymmetric returns 0, or -1 if DATA_LEN + 40 exceeds
    * UINT_MAX, -2 if guarded key memory cannot be allocated, -3 or -4 if the
    * sender's key cannot be converted, -5 if the receiver's public key is not
-   * a valid point, -6 if the key exchange fails, -7 if encryption fails.
-   * encrypted is untouched on -1 to -6 and wiped on -7.
+   * a valid point, -6 if the key exchange fails, -7 if encryption fails, -8
+   * if libsodium cannot be initialised. encrypted is untouched except on -7,
+   * when it is wiped.
    *
    * decrypt_chachapoly_asymmetric returns 0, or -1 if ENCRYPTED_LEN < 40,
    * -2 to -6 as above for the receiver's and sender's keys, -7 if the tag
-   * does not authenticate the ciphertext and additional data. data is
-   * untouched on -1 to -6 and wiped on -7.
+   * does not authenticate the ciphertext and additional data, -8 if
+   * libsodium cannot be initialised. data is untouched except on -7, when it
+   * is wiped.
    *
    * encrypt_chachapoly_symmetric allocates nothing and returns 0, or -1 if
    * DATA_LEN + 40 exceeds UINT_MAX, -2 if encryption fails (encrypted is
-   * wiped). decrypt_chachapoly_symmetric returns 0, or -1 if
-   * ENCRYPTED_LEN < 40, -2 if the tag does not authenticate (data is
-   * wiped). */
+   * wiped), -3 if libsodium cannot be initialised.
+   * decrypt_chachapoly_symmetric returns 0, or -1 if ENCRYPTED_LEN < 40, -2
+   * if the tag does not authenticate (data is wiped). */
   DEMOS_PUBLIC int encrypt_chachapoly_asymmetric(
       const unsigned int DATA_LEN, const uint8_t data[DATA_LEN],
       const uint8_t receiver_public_key[crypto_sign_ed25519_PUBLICKEYBYTES],
@@ -139,6 +155,11 @@ extern "C"
       uint8_t data[ENCRYPTED_LEN - crypto_aead_xchacha20poly1305_ietf_NPUBBYTES
                    - crypto_aead_xchacha20poly1305_ietf_ABYTES]);
 
+  /* generate_identities returns 0, or -1 if IDENTITIES_LEN is 0 or above
+   * DEMOS_PROOF_MAX_IDENTITIES, -2 if libsodium cannot be initialised, -3 if
+   * a key pair cannot be generated (nonces and secret keys are then wiped).
+   * generate_commit_details returns 0, or -1 if IDENTITIES_LEN is 0, -2 if
+   * it is above DEMOS_PROOF_MAX_IDENTITIES. commit returns 0. */
   DEMOS_PUBLIC int generate_identities(
       const unsigned int IDENTITIES_LEN,
       uint8_t nonces[IDENTITIES_LEN * crypto_auth_hmacsha512_KEYBYTES],
@@ -205,13 +226,13 @@ extern "C"
 #define DEMOS_PROOF_SUITE_ED25519 1
 #define DEMOS_PROOF_DOMAIN_BYTES 32
 #define DEMOS_PROOF_ACTION_BYTES crypto_hash_sha512_BYTES
-#define DEMOS_PROOF_IDENTITY_BYTES                                            \
+#define DEMOS_PROOF_IDENTITY_BYTES                                             \
   (crypto_sign_ed25519_PUBLICKEYBYTES + crypto_auth_hmacsha512_KEYBYTES)
-#define DEMOS_PROOF_FIXED_BYTES                                               \
+#define DEMOS_PROOF_FIXED_BYTES                                                \
   (10 + crypto_hash_sha512_BYTES + crypto_sign_ed25519_BYTES)
-#define DEMOS_PROOF_LEN(IDENTITIES)                                           \
+#define DEMOS_PROOF_LEN(IDENTITIES)                                            \
   (DEMOS_PROOF_FIXED_BYTES + (IDENTITIES) * DEMOS_PROOF_IDENTITY_BYTES)
-#define DEMOS_PROOF_MAX_IDENTITIES                                            \
+#define DEMOS_PROOF_MAX_IDENTITIES                                             \
   ((0xFFFFFFFFu - DEMOS_PROOF_FIXED_BYTES) / DEMOS_PROOF_IDENTITY_BYTES)
 
   DEMOS_PUBLIC int generate_proof(
@@ -243,12 +264,13 @@ extern "C"
    * most DEMOS_MERKLE_MAX_PROOF_BYTES bytes, and a single-leaf tree has an
    * empty proof. A verifier must authenticate the tree size with the root.
    *
-   * get_merkle_root returns 0, or -1 if LEAVES_LEN * 64 bytes cannot be
-   * addressed. leaves may be NULL when LEAVES_LEN is 0.
+   * get_merkle_root returns 0, or -1 if LEAVES_LEN is above
+   * DEMOS_MERKLE_MAX_LEAVES (UINT_MAX / 64: the leaves must fit in UINT_MAX
+   * bytes). leaves may be NULL when LEAVES_LEN is 0.
    *
    * get_merkle_proof returns the number of proof bytes written (a multiple
-   * of 64), or -1 if LEAF_INDEX >= LEAVES_LEN, -2 if LEAVES_LEN * 64 bytes
-   * cannot be addressed.
+   * of 64), or -1 if LEAF_INDEX >= LEAVES_LEN, -2 if LEAVES_LEN is above
+   * DEMOS_MERKLE_MAX_LEAVES.
    *
    * get_merkle_root_from_proof returns 0 and writes root, or -1 if
    * LEAF_INDEX >= LEAVES_LEN, -2 if PROOF_ARTIFACTS_LEN is not the proof
@@ -258,6 +280,7 @@ extern "C"
    * LEAVES_LEN leaves with this root, 1 if the proof leads to another root,
    * -1 if LEAF_INDEX >= LEAVES_LEN, -2 if PROOF_ARTIFACTS_LEN is not the
    * proof length for that size and index. */
+#define DEMOS_MERKLE_MAX_LEAVES (0xFFFFFFFFu / crypto_hash_sha512_BYTES)
 #define DEMOS_MERKLE_MAX_PROOF_BYTES (32 * crypto_hash_sha512_BYTES)
 
   DEMOS_PUBLIC int
@@ -285,6 +308,18 @@ extern "C"
       const unsigned int PROOF_ARTIFACTS_LEN,
       const uint8_t proof[PROOF_ARTIFACTS_LEN * crypto_hash_sha512_BYTES]);
 
+  /* Shamir secret sharing over GF(2^8), one polynomial per secret byte.
+   * A share is SECRET_LEN bytes followed by its x coordinate (1 to 255).
+   *
+   * split_secret returns 0, or -1 if THRESHOLD < 2, -2 if
+   * SHARES_LEN < THRESHOLD, -3 if SHARES_LEN > 255, -4 if
+   * SHARES_LEN * (SECRET_LEN + 1) exceeds UINT_MAX, -5 if libsodium cannot
+   * be initialised.
+   *
+   * restore_secret returns 0, or -1 if SHARES_LEN < 2, -2 if
+   * SHARES_LEN > 255, -3 if SHARES_LEN * (SECRET_LEN + 1) exceeds UINT_MAX,
+   * -4 if an x coordinate is 0 or repeated. Fewer shares than the split's
+   * threshold restore an unrelated value. */
   DEMOS_PUBLIC int split_secret(const unsigned int SHARES_LEN,
                                 const unsigned int THRESHOLD,
                                 const unsigned int SECRET_LEN,
@@ -296,7 +331,8 @@ extern "C"
    * secret byte takes its place); the other bytes are that byte's random
    * coefficients. Returns 0, or -1 if THRESHOLD < 2, -2 if
    * SHARES_LEN < THRESHOLD, -3 if SHARES_LEN > 255, -4 if COEFFICIENTS_LEN
-   * is not SECRET_LEN * THRESHOLD. */
+   * is not SECRET_LEN * THRESHOLD, -5 if SHARES_LEN * (SECRET_LEN + 1)
+   * exceeds UINT_MAX. */
   DEMOS_PUBLIC int split_secret_with_randomness(
       const unsigned int SHARES_LEN, const unsigned int THRESHOLD,
       const unsigned int SECRET_LEN, const uint8_t secret[SECRET_LEN],

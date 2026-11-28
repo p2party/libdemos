@@ -10,15 +10,15 @@
  * most 64 * 32 bytes (64 * ceil(log2(LEAVES_LEN)) for this tree).
  *
  * Returns the number of bytes written, a multiple of 64, or -1 if
- * LEAF_INDEX >= LEAVES_LEN and -2 if LEAVES_LEN * 64 bytes cannot be
- * addressed.
+ * LEAF_INDEX >= LEAVES_LEN and -2 if LEAVES_LEN is above
+ * DEMOS_MERKLE_MAX_LEAVES.
  */
 int
 get_merkle_proof(const unsigned int LEAVES_LEN, const uint8_t *leaves,
                  const unsigned int LEAF_INDEX, uint8_t *proof)
 {
   if (LEAF_INDEX >= LEAVES_LEN) return -1;
-  if ((size_t)LEAVES_LEN > SIZE_MAX / DEMOS_MERKLE_HASH_BYTES) return -2;
+  if (LEAVES_LEN > DEMOS_MERKLE_MAX_LEAVES) return -2;
 
   /* Walk down from the root, recording the subtree beside the path at each
    * split, then write those subtrees' hashes from the leaf level up. */

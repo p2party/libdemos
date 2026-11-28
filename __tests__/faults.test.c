@@ -112,6 +112,121 @@ check_symmetric_encryption_needs_no_allocation(void)
       allocations);
 }
 
+/* Every function that holds secret material wipes it, on success and on
+ * the error paths: the count of wiped bytes covers each secret buffer. */
+static void
+check_secrets_are_wiped(const uint8_t *sender_pk, const uint8_t *sender_sk,
+                        const uint8_t *receiver_pk, const uint8_t *receiver_sk)
+{
+  enum
+  {
+    N = 4,
+    THRESHOLD = 3,
+    SECRET = 32,
+    STATE = sizeof(crypto_hash_sha512_state)
+  };
+  uint8_t secret[SECRET], restored[SECRET], shares[5 * (SECRET + 1)];
+  uint8_t coefficients[SECRET * THRESHOLD];
+  uint8_t nonces[N * 32], pks[N * 32], sks[N * 64];
+  uint8_t details[64], previous[64], current[64], wrong[64];
+  uint8_t domain[DEMOS_PROOF_DOMAIN_BYTES] = { 1 };
+  uint8_t action[DEMOS_PROOF_ACTION_BYTES] = { 2 };
+  uint8_t proof[DEMOS_PROOF_LEN(N)];
+  uint8_t message[MESSAGE_LEN], encrypted[MESSAGE_LEN + OVERHEAD],
+      decrypted[MESSAGE_LEN];
+  /* The identity element is a small-order point, not a usable public key. */
+  uint8_t small_order[crypto_sign_ed25519_PUBLICKEYBYTES] = { 1 };
+  unsigned long wiped[11];
+
+  random_bytes(sizeof secret, secret);
+  random_bytes(sizeof coefficients, coefficients);
+  memset(message, 0x42, sizeof message);
+  generate_identities(N, nonces, pks, sks);
+  random_bytes(sizeof previous, previous);
+  demos_testing_take_wiped_bytes();
+
+  split_secret(5, THRESHOLD, SECRET, secret, shares);
+  wiped[0] = demos_testing_take_wiped_bytes();
+  split_secret_with_randomness(5, THRESHOLD, SECRET, secret,
+                               sizeof coefficients, coefficients, shares);
+  wiped[1] = demos_testing_take_wiped_bytes();
+  restore_secret(THRESHOLD, SECRET, shares, restored);
+  wiped[2] = demos_testing_take_wiped_bytes();
+  generate_commit_details(N, nonces, pks, details);
+  wiped[3] = demos_testing_take_wiped_bytes();
+  commit(current, previous, details);
+  wiped[4] = demos_testing_take_wiped_bytes();
+  generate_proof(sizeof proof, N, domain, action, 9, current, previous, nonces,
+                 pks, sks, proof);
+  wiped[5] = demos_testing_take_wiped_bytes();
+  memcpy(wrong, current, sizeof wrong);
+  wrong[0] ^= 1;
+  generate_proof(sizeof proof, N, domain, action, 9, wrong, previous, nonces,
+                 pks, sks, proof);
+  wiped[6] = demos_testing_take_wiped_bytes();
+  encrypt_chachapoly_asymmetric(MESSAGE_LEN, message, receiver_pk, sender_sk, 0,
+                                NULL, encrypted);
+  wiped[7] = demos_testing_take_wiped_bytes();
+  decrypt_chachapoly_asymmetric(sizeof encrypted, encrypted, sender_pk,
+                                receiver_sk, 0, NULL, decrypted);
+  wiped[8] = demos_testing_take_wiped_bytes();
+  const int invalid_key = encrypt_chachapoly_asymmetric(
+      MESSAGE_LEN, message, small_order, sender_sk, 0, NULL, encrypted);
+  wiped[9] = demos_testing_take_wiped_bytes();
+  encrypted[0] ^= 1;
+  const int bad_tag = decrypt_chachapoly_asymmetric(
+      sizeof encrypted, encrypted, sender_pk, receiver_sk, 0, NULL, decrypted);
+  wiped[10] = demos_testing_take_wiped_bytes();
+
+  CHECK(wiped[0] >= THRESHOLD && wiped[1] >= THRESHOLD
+            && wiped[2] >= 2 * THRESHOLD && wiped[3] >= 64 && wiped[4] >= STATE,
+        "split_secret (%lu bytes), split_secret_with_randomness (%lu), "
+        "restore_secret (%lu), generate_commit_details (%lu) and commit (%lu) "
+        "wipe their polynomials, points, chain key and hash state",
+        wiped[0], wiped[1], wiped[2], wiped[3], wiped[4]);
+  CHECK(wiped[5] >= 128 + STATE && wiped[6] >= 128 + sizeof proof,
+        "generate_proof wipes the ladder's chain values when it succeeds "
+        "(%lu bytes) and also the proof buffer when it fails (%lu bytes)",
+        wiped[5], wiped[6]);
+  CHECK(wiped[7] >= 96 && wiped[8] >= 96 && invalid_key == -5 && wiped[9] >= 96
+            && bad_tag == -7 && wiped[10] >= 96,
+        "asymmetric encryption and decryption wipe the X25519 secret and "
+        "session keys on success (%lu, %lu bytes) and on a rejected key (%d, "
+        "%lu) or tag (%d, %lu)",
+        wiped[7], wiped[8], invalid_key, wiped[9], bad_tag, wiped[10]);
+}
+
+/* No allocation outlives the call that made it, on any path. */
+static void
+check_no_allocation_is_kept(const uint8_t *sender_pk, const uint8_t *sender_sk,
+                            const uint8_t *receiver_pk,
+                            const uint8_t *receiver_sk)
+{
+  uint8_t message[MESSAGE_LEN], encrypted[MESSAGE_LEN + OVERHEAD],
+      decrypted[MESSAGE_LEN];
+  uint8_t small_order[crypto_sign_ed25519_PUBLICKEYBYTES] = { 1 };
+  memset(message, 0x42, sizeof message);
+
+  const long before = demos_testing_outstanding_allocations();
+  encrypt_chachapoly_asymmetric(MESSAGE_LEN, message, receiver_pk, sender_sk, 0,
+                                NULL, encrypted);
+  decrypt_chachapoly_asymmetric(sizeof encrypted, encrypted, sender_pk,
+                                receiver_sk, 0, NULL, decrypted);
+  encrypt_chachapoly_asymmetric(MESSAGE_LEN, message, small_order, sender_sk, 0,
+                                NULL, encrypted);
+  decrypt_chachapoly_asymmetric(sizeof encrypted, encrypted, small_order,
+                                receiver_sk, 0, NULL, decrypted);
+  encrypted[0] ^= 1;
+  decrypt_chachapoly_asymmetric(sizeof encrypted, encrypted, sender_pk,
+                                receiver_sk, 0, NULL, decrypted);
+  const long after = demos_testing_outstanding_allocations();
+
+  CHECK(before == 0 && after == 0,
+        "no guarded allocation outlives its call, on success or on a "
+        "rejected key or tag (%ld before, %ld after)",
+        before, after);
+}
+
 int
 main(void)
 {
@@ -125,6 +240,8 @@ main(void)
   check_asymmetric_encryption_faults(sender_pk, sender_sk, receiver_pk,
                                      receiver_sk);
   check_symmetric_encryption_needs_no_allocation();
+  check_secrets_are_wiped(sender_pk, sender_sk, receiver_pk, receiver_sk);
+  check_no_allocation_is_kept(sender_pk, sender_sk, receiver_pk, receiver_sk);
 
   return check_summary("fault injection");
 }

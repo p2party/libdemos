@@ -11,6 +11,11 @@ endif()
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# The libraries are optimised unless a build type is chosen.
+if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 file(GLOB_RECURSE ALL_SOURCE_FILES src/**/*.cpp src/**/*.hpp src/**/*.c src/**/*.h __tests__/**/*.c __tests__/**/*.h)
 
 add_custom_target(
@@ -31,10 +36,9 @@ endif()
 
 enable_testing()
 
-option(SODIUM_DISABLE_TESTS "Disable tests" ON)
-option(SODIUM_DISABLE_WEAK_FUNCTIONS, "Disable weak functions" ON)
 option(SODIUM_MINIMAL "Only compile the minimum set of functions required for the high-level API" ON)
 option(SODIUM_ENABLE_BLOCKING_RANDOM "Enable this switch only if /dev/urandom is totally broken on the target platform" OFF)
+include(cmake/SodiumConfigure.cmake)
 
 # The libsodium sources compiled into every libdemos library.
 set(DEMOS_SODIUM_SOURCES
@@ -97,22 +101,39 @@ set(DEMOS_LIBRARIES demos demos_static demos_static_test)
 include_directories(libsodium/src/libsodium/include/sodium/)
 include_directories(libsodium/src/libsodium/include/sodium/private/)
 
-target_link_libraries(demos m)
-target_link_libraries(demos_static m)
-target_link_libraries(demos_static_test m)
-
-set_target_properties(demos PROPERTIES C_STANDARD 99)
-target_compile_options(demos PUBLIC -fPIC -Ofast -ffp-contract=fast -ffast-math)
-target_compile_options(demos_static PUBLIC -fPIC -Ofast)
-target_compile_options(demos_static_test PUBLIC -fPIC)
+# Every library compiles libsodium with the same configuration. The build
+# type alone decides optimisation; nothing assumes fast math, and no option
+# leaks into the programs that link a library.
+include(CheckCCompilerFlag)
+include(CheckLinkerFlag)
+if(NOT WIN32)
+  check_c_compiler_flag(-fstack-protector-strong DEMOS_HAVE_STACK_PROTECTOR)
+endif()
+if(NOT APPLE AND NOT WIN32)
+  check_linker_flag(C "-Wl,-z,relro,-z,now" DEMOS_HAVE_RELRO_NOW)
+endif()
+foreach(library IN LISTS DEMOS_LIBRARIES)
+  set_target_properties(${library} PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
+  target_compile_definitions(${library} PRIVATE
+      ${DEMOS_SODIUM_DEFINITIONS}
+      $<$<BOOL:${SODIUM_MINIMAL}>:MINIMAL>
+      $<$<BOOL:${SODIUM_MINIMAL}>:SODIUM_LIBRARY_MINIMAL>
+      $<$<BOOL:${SODIUM_ENABLE_BLOCKING_RANDOM}>:USE_BLOCKING_RANDOM>
+      $<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+  target_link_libraries(${library} PRIVATE m ${DEMOS_SODIUM_LINK_LIBRARIES})
+  if(DEMOS_HAVE_STACK_PROTECTOR)
+    target_compile_options(${library} PRIVATE -fstack-protector-strong)
+  endif()
+endforeach()
+if(DEMOS_HAVE_RELRO_NOW)
+  target_link_options(demos PRIVATE -Wl,-z,relro,-z,now)
+endif()
 
 # Only the API marked DEMOS_PUBLIC is exported. Everything else, including
 # the vendored libsodium (SODIUM_STATIC empties its export attribute), has
 # hidden visibility, so libdemos calls its own functions and its libsodium
 # copy directly: an application or another library that defines verify,
 # commit or crypto_sign_ed25519_verify_detached cannot take their place.
-include(CheckCCompilerFlag)
-include(CheckLinkerFlag)
 # Symbol preemption is an ELF matter: Mach-O's two-level namespace and PE
 # never preempt a library's own calls, and Apple's toolchain rejects both
 # options.
@@ -133,16 +154,6 @@ target_compile_definitions(demos_static_test PUBLIC DEMOS_STATIC)
 if(DEMOS_HAVE_BSYMBOLIC)
   target_link_options(demos PRIVATE -Wl,-Bsymbolic)
 endif()
-
-target_compile_definitions(${PROJECT_NAME}
-    PUBLIC
-        $<$<BOOL:${SODIUM_MINIMAL}>:SODIUM_LIBRARY_MINIMAL>
-    PRIVATE
-        CONFIGURED
-        $<$<BOOL:${SODIUM_ENABLE_BLOCKING_RANDOM}>:USE_BLOCKING_RANDOM>
-        $<$<BOOL:${SODIUM_MINIMAL}>:MINIMAL>
-        $<$<C_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>
-)
 
 add_subdirectory(./__tests__/)
 

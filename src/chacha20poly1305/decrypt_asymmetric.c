@@ -11,8 +11,9 @@
  * key memory cannot be allocated; -3 if the secret key cannot be converted;
  * -4 if its X25519 public key cannot be derived; -5 if the sender's public
  * key is not a valid Ed25519 point; -6 if the key exchange fails; -7 if the
- * tag does not authenticate the ciphertext and additional data. data is
- * untouched on -1 to -6 and wiped on -7.
+ * tag does not authenticate the ciphertext and additional data; -8 if
+ * libsodium cannot be initialised. data is untouched except on -7, when it
+ * is wiped.
  */
 int
 decrypt_chachapoly_asymmetric(
@@ -23,6 +24,7 @@ decrypt_chachapoly_asymmetric(
     uint8_t *data)
 {
   if (ENCRYPTED_LEN < DEMOS_AEAD_OVERHEAD) return -1;
+  if (demos_init() != 0) return -8;
 
   const size_t DATA_LEN = (size_t)ENCRYPTED_LEN - DEMOS_AEAD_OVERHEAD;
   uint8_t receiver_x25519_pk[crypto_scalarmult_curve25519_BYTES];

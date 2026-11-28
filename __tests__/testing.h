@@ -11,4 +11,10 @@ void demos_testing_fail_allocation(const long index);
 /* Allocations attempted since the last demos_testing_fail_allocation call. */
 unsigned long demos_testing_allocation_count(void);
 
+/* Allocations made and not yet freed. */
+long demos_testing_outstanding_allocations(void);
+
+/* Bytes of secret material wiped since the last call; resets the count. */
+unsigned long demos_testing_take_wiped_bytes(void);
+
 #endif

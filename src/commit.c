@@ -28,7 +28,7 @@ commit(uint8_t out[crypto_hash_sha512_BYTES],
   crypto_hash_sha512_update(&state, in, crypto_hash_sha512_BYTES);
   crypto_hash_sha512_final(&state, out);
 
-  sodium_memzero(&state, sizeof state);
+  demos_wipe(&state, sizeof state);
 
   return 0;
 }

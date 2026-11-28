@@ -141,9 +141,9 @@ generate_proof(const unsigned int PROOF_LEN, const unsigned int IDENTITIES_LEN,
   }
 
 done:
-  if (res != 0) sodium_memzero(proof, PROOF_LEN);
-  sodium_memzero(details, sizeof details);
-  sodium_memzero(chain_key, sizeof chain_key);
+  if (res != 0) demos_wipe(proof, PROOF_LEN);
+  demos_wipe(details, sizeof details);
+  demos_wipe(chain_key, sizeof chain_key);
 
   return res;
 }

@@ -2,7 +2,7 @@
 # The build type and DEMOS_SANITIZE decide optimisation and instrumentation.
 # The suites link the shipped static library; only the fault-injection suite
 # links demos_static_test, which can make any library allocation fail.
-set(DEMOS_TEST_SUITES commit shamir crypto merkle)
+set(DEMOS_TEST_SUITES commit shamir crypto merkle edge)
 
 foreach(suite IN LISTS DEMOS_TEST_SUITES)
   add_executable(${suite}_test ./${suite}.test.c)
@@ -29,6 +29,17 @@ add_executable(faults_test ./faults.test.c)
 target_link_libraries(faults_test demos_static_test)
 add_test(NAME faults COMMAND faults_test)
 list(APPEND DEMOS_TEST_SUITES faults)
+
+# Each entry point that needs libsodium initialised is called first in a
+# fresh process, which then checks that libsodium was initialised.
+add_executable(init_test ./init.test.c)
+target_link_libraries(init_test demos_static)
+foreach(entry random_bytes random_number_in_range keypair argon2
+              generate_identities split_secret encrypt_chachapoly_symmetric
+              encrypt_chachapoly_asymmetric decrypt_chachapoly_asymmetric)
+  add_test(NAME init_${entry} COMMAND init_test ${entry})
+  list(APPEND DEMOS_TEST_SUITES init_${entry})
+endforeach()
 
 if(DEMOS_SANITIZE)
   # LeakSanitizer is off by default on macOS; enable it everywhere.
