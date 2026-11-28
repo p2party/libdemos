@@ -35,6 +35,11 @@ split_secret_with_randomness(const unsigned int SHARES_LEN,
   // THRESHOLD <= SHARES_LEN <= 255, so one row always fits.
   uint8_t row[FIELD - 1];
 
+  // The share indices x = j + 1 are public, and so are their multiples.
+  uint8_t x[FIELD - 1][8];
+  for (size_t j = 0; j < SHARES_LEN; j++)
+    ring_multiples((unsigned int)(j + 1), x[j]);
+
   for (size_t i = 0; i < SECRET_LEN; i++)
   {
     memcpy(row, &coefficients[i * THRESHOLD], THRESHOLD);
@@ -42,7 +47,7 @@ split_secret_with_randomness(const unsigned int SHARES_LEN,
 
     for (size_t j = 0; j < SHARES_LEN; j++)
     {
-      shares[j * SHARE_LEN + i] = evaluate(THRESHOLD, row, j + 1);
+      shares[j * SHARE_LEN + i] = evaluate(THRESHOLD, row, x[j]);
     }
   }
 

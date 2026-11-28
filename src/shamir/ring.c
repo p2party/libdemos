@@ -4,6 +4,34 @@
  * one or returns early: each executes the same instructions and touches the
  * same memory for every input. The operands are bytes (0 to 255). */
 
+#include <stdint.h>
+
+#ifdef DEMOS_TESTING
+#include "../../__tests__/testing.h"
+
+/* Test builds count the operations, so that a test can show which work
+ * grows with the length of the secret. */
+static unsigned long demos_testing_multiplications = 0;
+static unsigned long demos_testing_public_multiplications = 0;
+static unsigned long demos_testing_inversions = 0;
+
+void
+demos_testing_take_field_operations(
+    struct demos_testing_field_operations *counts)
+{
+  counts->multiplications = demos_testing_multiplications;
+  counts->public_multiplications = demos_testing_public_multiplications;
+  counts->inversions = demos_testing_inversions;
+  demos_testing_multiplications = 0;
+  demos_testing_public_multiplications = 0;
+  demos_testing_inversions = 0;
+}
+
+#define DEMOS_RING_COUNT(counter) ((counter)++)
+#else
+#define DEMOS_RING_COUNT(counter) ((void)0)
+#endif
+
 /* Returns mask unchanged. The empty assembly statement hides the value from
  * the optimiser, so that it cannot prove the mask is all zeros or all ones
  * and turn the AND that uses it back into a branch or a conditional move.
@@ -41,6 +69,8 @@ multiply(const unsigned int a, const unsigned int b)
   unsigned int product = 0;
   unsigned int term = a & 0xffu;
 
+  DEMOS_RING_COUNT(demos_testing_multiplications);
+
   for (unsigned int k = 0; k < 8; k++)
   {
     const unsigned int take = ring_mask(0u - ((b >> k) & 1u));
@@ -53,12 +83,50 @@ multiply(const unsigned int a, const unsigned int b)
   return product;
 }
 
+/* The multiples b, b * x, ..., b * x^7 of a public b: the doublings that
+ * multiply recomputes for every product. multiply_by uses them to multiply
+ * many secret bytes by the same public b. */
+static void
+ring_multiples(const unsigned int b, uint8_t multiples[8])
+{
+  unsigned int term = b & 0xffu;
+
+  for (unsigned int k = 0; k < 8; k++)
+  {
+    const unsigned int reduce = ring_mask(0u - (term >> 7));
+
+    multiples[k] = (uint8_t)term;
+    term = ((term << 1) ^ (reduce & 0x1bu)) & 0xffu;
+  }
+}
+
+/* a * b for a secret a and the multiples of a public b (ring_multiples):
+ * bit k of a adds b * x^k, chosen by a mask. Every multiple is read, in
+ * order, whatever a is. */
+static unsigned int
+multiply_by(const unsigned int a, const uint8_t multiples[8])
+{
+  unsigned int product = 0;
+
+  DEMOS_RING_COUNT(demos_testing_public_multiplications);
+  for (unsigned int k = 0; k < 8; k++)
+  {
+    const unsigned int take = ring_mask(0u - ((a >> k) & 1u));
+
+    product ^= multiples[k] & take;
+  }
+
+  return product;
+}
+
 /* b^254 by a fixed chain of seven squarings and four multiplications. Since
  * b^255 = 1 for every non-zero b, this is the inverse of b; for b = 0 it is
  * 0, which has no inverse. */
 static unsigned int
 inverse(const unsigned int b)
 {
+  DEMOS_RING_COUNT(demos_testing_inversions);
+
   const unsigned int b2 = multiply(b, b);
   const unsigned int b3 = multiply(b2, b);
   const unsigned int b6 = multiply(b3, b3);

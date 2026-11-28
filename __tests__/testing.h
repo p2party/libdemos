@@ -35,4 +35,17 @@ struct demos_testing_wipe
  * the record. */
 size_t demos_testing_take_wipes(struct demos_testing_wipe *wipes);
 
+/* The field operations since the last call: general multiplications,
+ * multiplications by a public value prepared once (multiply_by) and
+ * inversions. Clears the counts. */
+struct demos_testing_field_operations
+{
+  unsigned long multiplications;
+  unsigned long public_multiplications;
+  unsigned long inversions;
+};
+
+void demos_testing_take_field_operations(
+    struct demos_testing_field_operations *counts);
+
 #endif

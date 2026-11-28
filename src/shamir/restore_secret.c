@@ -9,10 +9,16 @@
  * (the last byte of a share is its x coordinate). With fewer shares than the
  * threshold of the split, the result is unrelated to the secret.
  *
+ * The Lagrange weights depend only on the public x coordinates, so they are
+ * computed once, with one inversion per share, and kept as their multiples
+ * (8 bytes per share); every secret byte then costs one multiplication per
+ * share. The secret bytes go straight from the shares to secret and no copy
+ * of them is kept, so there is nothing secret to wipe here.
+ *
  * Returns 0; -1 if SHARES_LEN < 2; -2 if SHARES_LEN > 255; -3 if
  * SHARES_LEN * (SECRET_LEN + 1) exceeds UINT_MAX; -4 if an x coordinate is
  * 0 or appears twice, which no split produces. secret is written only on
- * success, and the interpolation points are wiped.
+ * success.
  */
 int
 restore_secret(const unsigned int SHARES_LEN, const unsigned int SECRET_LEN,
@@ -24,30 +30,24 @@ restore_secret(const unsigned int SHARES_LEN, const unsigned int SECRET_LEN,
 
   const size_t SHARE_LEN = (size_t)SECRET_LEN + 1;
 
-  // The x coordinates are public share indices.
+  // The x coordinates are public share indices, and so are the weights.
+  uint8_t x[FIELD - 1], weights[FIELD - 1][8];
+
   for (size_t j = 0; j < SHARES_LEN; j++)
   {
-    const uint8_t x = shares[j * SHARE_LEN + SECRET_LEN];
-    if (x == 0) return -4;
+    x[j] = shares[j * SHARE_LEN + SECRET_LEN];
+    if (x[j] == 0) return -4;
 
     for (size_t k = 0; k < j; k++)
-      if (shares[k * SHARE_LEN + SECRET_LEN] == x) return -4;
+      if (x[k] == x[j]) return -4;
   }
 
-  uint8_t points[FIELD - 1][2];
+  lagrange_weights(SHARES_LEN, x, weights);
 
+  // Byte i of every share is read before secret[i] is written.
   for (size_t i = 0; i < SECRET_LEN; i++)
-  {
-    for (size_t j = 0; j < SHARES_LEN; j++)
-    {
-      points[j][0] = shares[j * SHARE_LEN + SECRET_LEN];
-      points[j][1] = shares[j * SHARE_LEN + i];
-    }
-
-    secret[i] = (uint8_t)interpolate(SHARES_LEN, points);
-  }
-
-  demos_wipe(points, sizeof points);
+    secret[i]
+        = (uint8_t)interpolate(SHARES_LEN, &shares[i], SHARE_LEN, weights);
 
   return 0;
 }

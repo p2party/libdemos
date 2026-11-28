@@ -32,6 +32,11 @@ split_secret(const unsigned int SHARES_LEN, const unsigned int THRESHOLD,
   // THRESHOLD <= SHARES_LEN <= 255, so one polynomial always fits.
   uint8_t coefficients[FIELD - 1];
 
+  // The share indices x = j + 1 are public, and so are their multiples.
+  uint8_t x[FIELD - 1][8];
+  for (size_t j = 0; j < SHARES_LEN; j++)
+    ring_multiples((unsigned int)(j + 1), x[j]);
+
   for (size_t i = 0; i < SECRET_LEN; i++)
   {
     randombytes_buf(&coefficients[1], THRESHOLD - 1);
@@ -39,7 +44,7 @@ split_secret(const unsigned int SHARES_LEN, const unsigned int THRESHOLD,
 
     for (size_t j = 0; j < SHARES_LEN; j++)
     {
-      shares[j * SHARE_LEN + i] = evaluate(THRESHOLD, coefficients, j + 1);
+      shares[j * SHARE_LEN + i] = evaluate(THRESHOLD, coefficients, x[j]);
     }
   }
 

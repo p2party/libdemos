@@ -11,14 +11,18 @@
 int
 main(void)
 {
-  unsigned int wrong_sums = 0, wrong_products = 0, wrong_quotients = 0,
-               wrong_by_zero = 0;
+  unsigned int wrong_sums = 0, wrong_products = 0, wrong_public = 0,
+               wrong_quotients = 0, wrong_by_zero = 0;
   for (unsigned int a = 0; a < 256; a++)
   {
     for (unsigned int b = 0; b < 256; b++)
     {
+      uint8_t multiples[8];
+      ring_multiples(b, multiples);
+
       if (add(a, b) != (a ^ b) || subtract(a, b) != (a ^ b)) wrong_sums++;
       if (multiply(a, b) != model_multiply(a, b)) wrong_products++;
+      if (multiply_by(a, multiples) != model_multiply(a, b)) wrong_public++;
       if (b != 0 && divide(a, b) != model_divide(a, b)) wrong_quotients++;
       if (b == 0 && (divide(a, b) != 0 || model_divide(a, b) != 0))
         wrong_by_zero++;
@@ -35,6 +39,10 @@ main(void)
   CHECK(wrong_products == 0,
         "all 65,536 products a * b equal the table model (%u differ)",
         wrong_products);
+  CHECK(wrong_public == 0,
+        "all 65,536 products a * b through the multiples of b equal the "
+        "table model (%u differ)",
+        wrong_public);
   CHECK(wrong_quotients == 0,
         "all 256 x 255 quotients a / b with b != 0 equal the table model (%u "
         "differ)",

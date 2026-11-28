@@ -10,6 +10,7 @@ unsigned int demos_ring_add(const unsigned int a, const unsigned int b);
 unsigned int demos_ring_subtract(const unsigned int a, const unsigned int b);
 unsigned int demos_ring_multiply(const unsigned int a, const unsigned int b);
 unsigned int demos_ring_divide(const unsigned int a, const unsigned int b);
+unsigned int demos_ring_multiply_by(const unsigned int a, const unsigned int b);
 
 unsigned int
 demos_ring_add(const unsigned int a, const unsigned int b)
@@ -33,4 +34,14 @@ unsigned int
 demos_ring_divide(const unsigned int a, const unsigned int b)
 {
   return divide(a, b);
+}
+
+unsigned int
+demos_ring_multiply_by(const unsigned int a, const unsigned int b)
+{
+  uint8_t multiples[8];
+
+  ring_multiples(b, multiples);
+
+  return multiply_by(a, multiples);
 }

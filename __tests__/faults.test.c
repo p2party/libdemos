@@ -174,11 +174,9 @@ check_secrets_are_wiped(const uint8_t *sender_pk, const uint8_t *sender_sk,
     N = 4,
     THRESHOLD = 3,
     SECRET = 32,
-    /* One polynomial or row (split), the points (restore), a chain key,
-     * a hash state and the guarded block of the X25519 secret and both
-     * session keys. */
+    /* One polynomial or row (split), a chain key, a hash state and the
+     * guarded block of the X25519 secret and both session keys. */
     POLYNOMIAL = 255,
-    POINTS = 2 * 255,
     CHAIN = crypto_auth_hmacsha512_BYTES,
     STATE = sizeof(crypto_hash_sha512_state),
     KEYS = crypto_scalarmult_curve25519_SCALARBYTES
@@ -215,8 +213,11 @@ check_secrets_are_wiped(const uint8_t *sender_pk, const uint8_t *sender_sk,
                                sizeof coefficients, coefficients, shares);
   check_wipes("split_secret_with_randomness",
               (const struct wipe[]){ { LOCAL, POLYNOMIAL } }, 1);
+  /* restore_secret keeps no copy of a secret byte: they go from the shares
+   * straight into restored, and its locals hold only the public x
+   * coordinates and weights. */
   restore_secret(THRESHOLD, SECRET, shares, restored);
-  check_wipes("restore_secret", (const struct wipe[]){ { LOCAL, POINTS } }, 1);
+  check_wipes("restore_secret", NULL, 0);
   generate_commit_details(N, nonces, pks, details);
   check_wipes("generate_commit_details",
               (const struct wipe[]){ { LOCAL, CHAIN } }, 1);
@@ -323,6 +324,67 @@ check_no_allocation_is_kept(const uint8_t *sender_pk, const uint8_t *sender_sk,
         before, after);
 }
 
+/* The field work of a split and a restore, counted by demos_static_test.
+ * Restoring computes the Lagrange weights from the public x coordinates
+ * once: its inversions (one per share) and general multiplications do not
+ * grow with the length of the secret, and each secret byte costs one
+ * multiplication by a prepared weight per share. Splitting makes no
+ * inversion and no general multiplication: each share byte costs THRESHOLD
+ * multiplications by a prepared share index. */
+static void
+check_field_work(void)
+{
+  enum
+  {
+    N = 7,
+    T = 5,
+    LONGEST = 200
+  };
+  static const unsigned int lengths[3] = { 1, 32, LONGEST };
+  static uint8_t secret[LONGEST], restored[LONGEST], coefficients[LONGEST * T],
+      shares[N * (LONGEST + 1)];
+  struct demos_testing_field_operations split[3], restore[3];
+
+  random_bytes(sizeof secret, secret);
+  random_bytes(sizeof coefficients, coefficients);
+  demos_testing_take_field_operations(&split[0]);
+  for (unsigned int k = 0; k < 3; k++)
+  {
+    const unsigned int S = lengths[k];
+    split_secret_with_randomness(N, T, S, secret, S * T, coefficients, shares);
+    demos_testing_take_field_operations(&split[k]);
+    restore_secret(T, S, shares, restored);
+    demos_testing_take_field_operations(&restore[k]);
+  }
+
+  unsigned int wrong = 0;
+  for (unsigned int k = 0; k < 3; k++)
+  {
+    const unsigned long S = lengths[k];
+    if (split[k].multiplications != 0 || split[k].inversions != 0
+        || split[k].public_multiplications != N * S * T)
+      wrong++;
+    if (restore[k].inversions != T
+        || restore[k].multiplications != restore[0].multiplications
+        || restore[k].public_multiplications != T * S)
+      wrong++;
+  }
+
+  CHECK(wrong == 0,
+        "restoring %u, %u and %u bytes from %u shares takes %lu, %lu and %lu "
+        "inversions and %lu, %lu and %lu general multiplications, and one "
+        "multiplication by a prepared weight per share and byte (%lu, %lu, "
+        "%lu); splitting into %u shares makes %lu, %lu and %lu general "
+        "multiplications and %u per share byte by a prepared index (%u wrong)",
+        lengths[0], lengths[1], lengths[2], T, restore[0].inversions,
+        restore[1].inversions, restore[2].inversions,
+        restore[0].multiplications, restore[1].multiplications,
+        restore[2].multiplications, restore[0].public_multiplications,
+        restore[1].public_multiplications, restore[2].public_multiplications, N,
+        split[0].multiplications, split[1].multiplications,
+        split[2].multiplications, T, wrong);
+}
+
 int
 main(void)
 {
@@ -338,6 +400,7 @@ main(void)
   check_symmetric_encryption_needs_no_allocation();
   check_secrets_are_wiped(sender_pk, sender_sk, receiver_pk, receiver_sk);
   check_no_allocation_is_kept(sender_pk, sender_sk, receiver_pk, receiver_sk);
+  check_field_work();
 
   return check_summary("fault injection");
 }
