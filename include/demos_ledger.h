@@ -1,81 +1,242 @@
 #ifndef DEMOS_LEDGER_H
 #define DEMOS_LEDGER_H
 
-#include <openssl/types.h>
+/* The P2PARTY ledger's move format, version 2, and its stateless verifier.
+ *
+ * demos_ledger_check_move decides everything that follows from a move's
+ * bytes and the records the caller supplies for the units it spends: the
+ * encoding, the network, the kind, the suites, the amounts, conservation,
+ * the expiry bound, each spender's opening of its owner commitment and each
+ * signature. Everything that needs ledger state stays with the caller:
+ * whether the inputs exist and are unspent, whether a commitment was used
+ * before, the fee against the fee schedule, positions and validators.
+ *
+ * All integers on the wire are unsigned and big-endian. TH(tag, m) is
+ * SHA-512(u8 len(tag) || tag || m), the tagged hash of libdemos.
+ *
+ * Body (DEMOS_LEDGER_HEADER_BYTES = 56 bytes, then the lists):
+ *
+ *   offset  size  field
+ *        0     2  magic 0x50 0x4c ("PL")
+ *        2     1  format version, 2
+ *        3     1  kind (DEMOS_LEDGER_KIND_*)
+ *        4    32  chain ID
+ *       36     8  expiry_ms: consensus time in milliseconds
+ *       44     8  fee in base units
+ *       52     1  n_in, 0 to 8
+ *       53     1  n_out, 0 to 16
+ *       54     2  extra_len, 0 to 16,384
+ *       56        n_in inputs:  unit ID 64 || suite 1 || SHA-512(nonce) 64
+ *                               || public key (the suite's length)
+ *                 n_out outputs: unit     0x01 || suite 1 || commitment 64
+ *                                                || amount 8          (74)
+ *                                position 0x02 || target 64 || return suite
+ *                                         1 || return commitment 64
+ *                                         || amount 8                 (138)
+ *                 extra_len bytes of kind-specific data
+ *
+ * Witness: one signature per input, in input order, each the suite's
+ * length, with no length prefix. The wire is body || witness, at most
+ * DEMOS_LEDGER_MAX_WIRE_BYTES. Nothing may follow the witness.
+ *
+ * Identifiers:
+ *   move ID        TH("p2party/ledger/v2/move-id", body)
+ *   witness hash   TH("p2party/ledger/v2/witness", witness)
+ *   output ID      TH("p2party/ledger/v2/output-id", move ID || u16 index),
+ *                  one index space for units and positions
+ *   owner          TH("p2party/ledger/v2/owner", chain ID || u8 suite
+ *                     || SHA-512(nonce) || SHA-512(public key))
+ *
+ * Authorization statement of input i: libdemos's ownership-proof statement,
+ * built by the same function as generate_proof's,
+ *
+ *   TH("demos/proof/v2", u8 2 || chain ID || u8 suite || owner commitment
+ *      || unit ID || u64 1 || move ID || u64 expiry_ms)
+ *
+ * (version 2, domain = chain ID, current = the unit's owner commitment,
+ * previous = the unit ID, one identity, action = the move ID, expiry =
+ * expiry_ms). Input i's signature is Sign(key, statement) in the pure
+ * signing mode of FIPS 204 or 205 with the context string
+ * "p2party/ledger/v2/move".
+ *
+ * This verifier checks kind TRANSFER. Every other kind is decoded no
+ * further than its header and is refused as disabled or unsupported. */
+
+#ifndef DEMOS_LEDGER_PUBLIC
+#if defined _WIN32 || defined __CYGWIN__
+#if defined DEMOS_LEDGER_STATIC
+#define DEMOS_LEDGER_PUBLIC
+#elif defined DEMOS_LEDGER_BUILDING
+#define DEMOS_LEDGER_PUBLIC __declspec(dllexport)
+#else
+#define DEMOS_LEDGER_PUBLIC __declspec(dllimport)
+#endif
+#elif defined __GNUC__ || defined __clang__
+#define DEMOS_LEDGER_PUBLIC __attribute__((visibility("default")))
+#else
+#define DEMOS_LEDGER_PUBLIC
+#endif
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
-/* Experimental transfer format version 1. All functions return 1 on success. */
-enum demos_ledger_suite {
-  DEMOS_LEDGER_ML_DSA_65 = 1,
-  DEMOS_LEDGER_SLH_DSA_SHA2_192S = 2
-};
-#define DEMOS_LEDGER_ALLOW_ML_DSA_65 1u
-#define DEMOS_LEDGER_ALLOW_SLH_DSA_SHA2_192S 2u
+/* Format. */
+#define DEMOS_LEDGER_MAGIC_0 0x50
+#define DEMOS_LEDGER_MAGIC_1 0x4c
+#define DEMOS_LEDGER_FORMAT_VERSION 2
+#define DEMOS_LEDGER_CHAIN_ID_BYTES 32
+#define DEMOS_LEDGER_HASH_BYTES 64
+#define DEMOS_LEDGER_HEADER_BYTES 56
+#define DEMOS_LEDGER_INPUT_FIXED_BYTES 129
+#define DEMOS_LEDGER_UNIT_OUTPUT_BYTES 74
+#define DEMOS_LEDGER_POSITION_OUTPUT_BYTES 138
 
-typedef struct {
-  uint8_t suite;
-  uint8_t commitment[64];
-} demos_ledger_owner;
+/* Limits (decision D-10 and Appendix A.1 of the ledger design). */
+#define DEMOS_LEDGER_MAX_INPUTS 8
+#define DEMOS_LEDGER_MAX_OUTPUTS 16
+#define DEMOS_LEDGER_MAX_EXTRA_BYTES 16384
+#define DEMOS_LEDGER_MAX_WIRE_BYTES 131072
+/* Every amount is 1 to 2^62 base units; sums are exact (no wrap-around). */
+#define DEMOS_LEDGER_MAX_AMOUNT (UINT64_C(1) << 62)
+/* A move expires at most 24 hours after the time it is checked at. */
+#define DEMOS_LEDGER_MAX_EXPIRY_MS UINT64_C(86400000)
 
-typedef struct {
-  uint8_t id[64];
-  uint64_t weight;
-  demos_ledger_owner owner;
-} demos_ledger_unit;
+/* Output types. */
+#define DEMOS_LEDGER_OUTPUT_UNIT 1
+#define DEMOS_LEDGER_OUTPUT_POSITION 2
 
-/* The application supplies the agreed policy at the validation height.
-   Separate masks allow migration away from a retiring spend algorithm. */
-typedef struct {
-  uint8_t ledger_id[32];
-  unsigned spend_suites;
-  unsigned receive_suites;
-} demos_ledger_policy;
+/* Kinds (Appendix B). Only TRANSFER is checked by this verifier. */
+#define DEMOS_LEDGER_KIND_TRANSFER 1
+#define DEMOS_LEDGER_KIND_RECLAIM 2
+#define DEMOS_LEDGER_KIND_VALIDATOR 3
+#define DEMOS_LEDGER_KIND_EVIDENCE 4
+#define DEMOS_LEDGER_KIND_ISSUE 5
+#define DEMOS_LEDGER_KIND_VOTE 6
+#define DEMOS_LEDGER_KIND_OPEN 7
+#define DEMOS_LEDGER_KIND_COMMIT 8
+#define DEMOS_LEDGER_KIND_REVEAL 9
+#define DEMOS_LEDGER_KINDS 9
+#define DEMOS_LEDGER_KIND_BIT(kind) (UINT32_C(1) << ((kind) - 1))
 
-/* Zero indicates an unsupported suite. */
-size_t demos_ledger_transfer_size(uint8_t signing_suite);
+/* Signature suites (Appendix C): FIPS 204 ML-DSA and FIPS 205 SLH-DSA, with
+ * their public key and signature lengths. Suites 1 to 4 may appear in a
+ * move; a policy enables them for spending and for receiving. Suite 5 is
+ * for relay quotes and evidence only and is never valid in a move. */
+#define DEMOS_LEDGER_SUITE_ML_DSA_65 1
+#define DEMOS_LEDGER_SUITE_SLH_DSA_SHA2_192S 2
+#define DEMOS_LEDGER_SUITE_ML_DSA_87 3
+#define DEMOS_LEDGER_SUITE_SLH_DSA_SHAKE_256S 4
+#define DEMOS_LEDGER_SUITE_ML_DSA_44 5
+#define DEMOS_LEDGER_SUITES 5
+#define DEMOS_LEDGER_SUITE_BIT(suite) (UINT32_C(1) << ((suite) - 1))
 
-/* The recipient supplies a fresh random 32-byte nonce and a matching public
-   key. Only the suite and commitment need to go to the previous owner. */
-int demos_ledger_make_owner(uint8_t suite, EVP_PKEY *key,
-                            const uint8_t nonce[32], demos_ledger_owner *out);
+#define DEMOS_LEDGER_ML_DSA_65_PUBLIC_KEY_BYTES 1952
+#define DEMOS_LEDGER_ML_DSA_65_SIGNATURE_BYTES 3309
+#define DEMOS_LEDGER_SLH_DSA_SHA2_192S_PUBLIC_KEY_BYTES 48
+#define DEMOS_LEDGER_SLH_DSA_SHA2_192S_SIGNATURE_BYTES 16224
+#define DEMOS_LEDGER_ML_DSA_87_PUBLIC_KEY_BYTES 2592
+#define DEMOS_LEDGER_ML_DSA_87_SIGNATURE_BYTES 4627
+#define DEMOS_LEDGER_SLH_DSA_SHAKE_256S_PUBLIC_KEY_BYTES 64
+#define DEMOS_LEDGER_SLH_DSA_SHAKE_256S_SIGNATURE_BYTES 29792
+#define DEMOS_LEDGER_ML_DSA_44_PUBLIC_KEY_BYTES 1312
+#define DEMOS_LEDGER_ML_DSA_44_SIGNATURE_BYTES 2420
+/* Their algorithm names in OpenSSL 3.5 and later. */
+#define DEMOS_LEDGER_ML_DSA_65_ALGORITHM "ML-DSA-65"
+#define DEMOS_LEDGER_SLH_DSA_SHA2_192S_ALGORITHM "SLH-DSA-SHA2-192s"
+#define DEMOS_LEDGER_ML_DSA_87_ALGORITHM "ML-DSA-87"
+#define DEMOS_LEDGER_SLH_DSA_SHAKE_256S_ALGORITHM "SLH-DSA-SHAKE-256s"
+#define DEMOS_LEDGER_ML_DSA_44_ALGORITHM "ML-DSA-44"
+#define DEMOS_LEDGER_MAX_PUBLIC_KEY_BYTES 2592
+#define DEMOS_LEDGER_MAX_SIGNATURE_BYTES 29792
 
-/* Writes one complete authorization to wire on success. expiry=0 has no limit.
-   Allocate demos_ledger_transfer_size(current->owner.suite) bytes. */
-int demos_ledger_sign_transfer(const demos_ledger_policy *policy,
-                               const demos_ledger_unit *current,
-                               const demos_ledger_owner *recipient,
-                               uint64_t expiry, EVP_PKEY *signer,
-                               const uint8_t nonce[32], uint8_t *wire,
-                               size_t capacity);
+/* The suites a policy may enable (1 to 4), and Testnet 2's policy: suites 1
+ * and 2 for spending and receiving, 3 and 4 known and disabled. */
+#define DEMOS_LEDGER_MOVE_SUITES                                               \
+  (DEMOS_LEDGER_SUITE_BIT(1) | DEMOS_LEDGER_SUITE_BIT(2)                       \
+   | DEMOS_LEDGER_SUITE_BIT(3) | DEMOS_LEDGER_SUITE_BIT(4))
+#define DEMOS_LEDGER_TESTNET2_SPEND_SUITES                                     \
+  (DEMOS_LEDGER_SUITE_BIT(DEMOS_LEDGER_SUITE_ML_DSA_65)                        \
+   | DEMOS_LEDGER_SUITE_BIT(DEMOS_LEDGER_SUITE_SLH_DSA_SHA2_192S))
+#define DEMOS_LEDGER_TESTNET2_RECEIVE_SUITES DEMOS_LEDGER_TESTNET2_SPEND_SUITES
 
-/* current must be the authentic, unspent input. Replaces it only on success.
-   A persistent caller must serialize updates and atomically compare-and-swap
-   the input id. This function alone does not establish chain order. */
-int demos_ledger_apply_transfer(const demos_ledger_policy *policy,
-                                uint64_t height, demos_ledger_unit *current,
-                                const uint8_t *wire, size_t length);
+/* Amount rules: any amount (a currency), powers of two only, or exactly 1
+ * (a voting ledger). The rule applies to every output amount. */
+#define DEMOS_LEDGER_AMOUNT_ANY 0
+#define DEMOS_LEDGER_AMOUNT_POWER_OF_TWO 1
+#define DEMOS_LEDGER_AMOUNT_ONE 2
 
-/* As above, also writes the native move ID on success when move_id is
-   non-null. Its 64-byte output must be disjoint from current and wire. */
-int demos_ledger_apply_transfer_id(const demos_ledger_policy *policy,
-                                  uint64_t height, demos_ledger_unit *current,
-                                  const uint8_t *wire, size_t length,
-                                  uint8_t move_id[64]);
+/* Tags of the tagged hashes, the statement's tag and version, and the FIPS
+ * 204/205 context string of a move signature (Appendix B). */
+#define DEMOS_LEDGER_TAG_MOVE_ID "p2party/ledger/v2/move-id"
+#define DEMOS_LEDGER_TAG_WITNESS "p2party/ledger/v2/witness"
+#define DEMOS_LEDGER_TAG_OUTPUT_ID "p2party/ledger/v2/output-id"
+#define DEMOS_LEDGER_TAG_OWNER "p2party/ledger/v2/owner"
+#define DEMOS_LEDGER_TAG_RULES "p2party/native/v2/rules"
+#define DEMOS_LEDGER_STATEMENT_TAG "demos/proof/v2"
+#define DEMOS_LEDGER_STATEMENT_VERSION 2
+#define DEMOS_LEDGER_STATEMENT_IDENTITIES 1
+#define DEMOS_LEDGER_CONTEXT_MOVE "p2party/ledger/v2/move"
 
-/* For consensus callers, the detailed result distinguishes a rejected input
-   (0) from a local crypto provider or allocation error (-1). Success (1)
-   has the same outputs as demos_ledger_apply_transfer_id. */
-int demos_ledger_apply_transfer_status(const demos_ledger_policy *policy,
-                                      uint64_t height, demos_ledger_unit *current,
-                                      const uint8_t *wire, size_t length,
-                                      uint8_t move_id[64]);
+/* Named in the rules digest; it changes whenever a check changes without a
+ * constant changing. */
+#define DEMOS_LEDGER_RULES_VERSION "libdemos ledger rules 1"
+
+  /* Results of demos_ledger_check_move: 0 when the move is accepted,
+   * otherwise one of these. Every code but DEMOS_LEDGER_E_PROVIDER rejects
+   * the move; DEMOS_LEDGER_E_PROVIDER is a local fault (OpenSSL could not
+   * fetch an algorithm, import a key or allocate), which a caller must
+   * never treat as a rejection. */
+  enum
+  {
+    DEMOS_LEDGER_OK = 0,
+    DEMOS_LEDGER_E_ARGUMENT = -1,  /* a NULL pointer where data is needed */
+    DEMOS_LEDGER_E_POLICY = -2,    /* the policy is not a valid policy */
+    DEMOS_LEDGER_E_SIZE = -3,      /* the wire is longer than 131,072 bytes */
+    DEMOS_LEDGER_E_TRUNCATED = -4, /* the wire ends inside a field */
+    DEMOS_LEDGER_E_TRAILING = -5,  /* bytes follow the last signature */
+    DEMOS_LEDGER_E_MAGIC = -6,
+    DEMOS_LEDGER_E_VERSION = -7,
+    DEMOS_LEDGER_E_KIND_UNKNOWN = -8,      /* kind 0 or above 9 */
+    DEMOS_LEDGER_E_KIND_DISABLED = -9,     /* not in the policy's kinds */
+    DEMOS_LEDGER_E_KIND_UNSUPPORTED = -10, /* enabled, not checked here */
+    DEMOS_LEDGER_E_CHAIN = -11,            /* another chain ID */
+    DEMOS_LEDGER_E_TOO_MANY_INPUTS = -12,  /* n_in above 8 */
+    DEMOS_LEDGER_E_TOO_MANY_OUTPUTS = -13, /* n_out above 16 */
+    DEMOS_LEDGER_E_EXTRA_TOO_LONG = -14,   /* extra_len above 16,384 */
+    DEMOS_LEDGER_E_NO_INPUTS = -15,        /* a TRANSFER with n_in = 0 */
+    DEMOS_LEDGER_E_NO_OUTPUTS = -16,       /* a TRANSFER with n_out = 0 */
+    DEMOS_LEDGER_E_EXTRA = -17,            /* extra_len not 0 for a TRANSFER */
+    DEMOS_LEDGER_E_SUITE_UNKNOWN = -18,    /* suite 0 or above 5 */
+    DEMOS_LEDGER_E_SUITE_NOT_LEDGER = -19, /* suite 5 in a move */
+    DEMOS_LEDGER_E_SPEND_SUITE_DISABLED = -20,
+    DEMOS_LEDGER_E_RECEIVE_SUITE_DISABLED = -21,
+    DEMOS_LEDGER_E_OUTPUT_TYPE = -22, /* an output type other than 1 or 2 */
+    DEMOS_LEDGER_E_AMOUNT = -23,      /* an output amount of 0 or above 2^62 */
+    DEMOS_LEDGER_E_AMOUNT_RULE = -24, /* an amount the policy's rule forbids */
+    DEMOS_LEDGER_E_DUPLICATE_INPUT = -25,  /* one unit ID twice */
+    DEMOS_LEDGER_E_DUPLICATE_OUTPUT = -26, /* one output commitment twice */
+    DEMOS_LEDGER_E_EXPIRY_ZERO = -27,
+    DEMOS_LEDGER_E_EXPIRED = -28,        /* expiry_ms before now_ms */
+    DEMOS_LEDGER_E_EXPIRY_TOO_FAR = -29, /* after now_ms + max_expiry_ms */
+    DEMOS_LEDGER_E_AUTH_COUNT = -30,     /* not one record per authorizer */
+    DEMOS_LEDGER_E_AUTH_MISMATCH = -31,  /* a record of another kind, unit
+                                            or suite, or with a key */
+    DEMOS_LEDGER_E_AUTH_AMOUNT = -32,    /* a record amount of 0 or > 2^62 */
+    DEMOS_LEDGER_E_CONSERVATION = -33,   /* inputs != outputs + fee */
+    DEMOS_LEDGER_E_OPENING = -34, /* the revealed key and nonce hash do not
+                                     open the record's commitment */
+    DEMOS_LEDGER_E_SIGNATURE = -35,
+    DEMOS_LEDGER_E_PROVIDER = -36
+  };
 
 #ifdef __cplusplus
 }
 #endif
+
 #endif

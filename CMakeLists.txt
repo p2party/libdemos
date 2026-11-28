@@ -303,8 +303,8 @@ if(DEMOS_FUZZ)
   add_subdirectory(fuzz)
 endif()
 
-option(DEMOS_BUILD_LEDGER "Build the native post-quantum ledger module" OFF)
+# The ledger's move verifier (ledger/), which needs OpenSSL 3.5 or later.
+option(DEMOS_BUILD_LEDGER "Build the ledger's move verifier, its tests and its tool" OFF)
 if(DEMOS_BUILD_LEDGER)
-  include(CTest)
   add_subdirectory(ledger)
 endif()
