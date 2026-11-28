@@ -4,6 +4,8 @@
 #include <string.h>
 
 #include "../include/demos.h"
+#include "../libsodium/src/libsodium/include/sodium/randombytes.h"
+#include "../libsodium/src/libsodium/include/sodium/randombytes_sysrandom.h"
 #include "check.h"
 #include "testing.h"
 
@@ -324,13 +326,64 @@ check_no_allocation_is_kept(const uint8_t *sender_pk, const uint8_t *sender_sk,
         before, after);
 }
 
+/* The system generator, counting the calls that draw bytes. Emscripten has
+ * no system generator to forward to (libsodium's JavaScript one cannot be
+ * named), so there the number of draws is not checked; it does not depend
+ * on the target. */
+static unsigned long generator_draws = 0;
+
+#ifndef __EMSCRIPTEN__
+static void
+counted_buf(void *const buffer, const size_t size)
+{
+  generator_draws++;
+  randombytes_sysrandom_implementation.buf(buffer, size);
+}
+
+static uint32_t
+counted_random(void)
+{
+  generator_draws++;
+  return randombytes_sysrandom_implementation.random();
+}
+
+static const char *
+counted_name(void)
+{
+  return "counted";
+}
+
+static const randombytes_implementation counted_generator
+    = { counted_name, counted_random, NULL, NULL, counted_buf, NULL };
+
+/* Installs the counting generator with a count of 0, or puts the system
+ * generator back. */
+static void
+counting_draws(const int on)
+{
+  if (on) generator_draws = 0;
+  randombytes_set_implementation(on ? &counted_generator
+                                    : &randombytes_sysrandom_implementation);
+}
+#define DRAWS_COUNTED 1
+#else
+static void
+counting_draws(const int on)
+{
+  (void)on;
+}
+#define DRAWS_COUNTED 0
+#endif
+
 /* The field work of a split and a restore, counted by demos_static_test.
  * Restoring computes the Lagrange weights from the public x coordinates
  * once: its inversions (one per share) and general multiplications do not
  * grow with the length of the secret, and each secret byte costs one
  * multiplication by a prepared weight per share. Splitting makes no
- * inversion and no general multiplication: each share byte costs THRESHOLD
- * multiplications by a prepared share index. */
+ * inversion and no general multiplication: Horner's rule starts from the
+ * top coefficient, so each share byte costs THRESHOLD - 1 multiplications by
+ * a prepared share index. split_secret draws all its coefficients with one
+ * call to the generator, whatever the length of the secret. */
 static void
 check_field_work(void)
 {
@@ -343,7 +396,9 @@ check_field_work(void)
   static const unsigned int lengths[3] = { 1, 32, LONGEST };
   static uint8_t secret[LONGEST], restored[LONGEST], coefficients[LONGEST * T],
       shares[N * (LONGEST + 1)];
-  struct demos_testing_field_operations split[3], restore[3];
+  struct demos_testing_field_operations split[3], restore[3], drawn[3], ignored;
+  unsigned long draws[3];
+  int restores = 1;
 
   random_bytes(sizeof secret, secret);
   random_bytes(sizeof coefficients, coefficients);
@@ -355,6 +410,16 @@ check_field_work(void)
     demos_testing_take_field_operations(&split[k]);
     restore_secret(T, S, shares, restored);
     demos_testing_take_field_operations(&restore[k]);
+
+    counting_draws(1);
+    split_secret(N, T, S, secret, shares);
+    counting_draws(0);
+    draws[k] = generator_draws;
+    demos_testing_take_field_operations(&drawn[k]);
+    restores = restores
+               && restore_secret(T, S, &shares[2 * (S + 1)], restored) == 0
+               && memcmp(restored, secret, S) == 0;
+    demos_testing_take_field_operations(&ignored);
   }
 
   unsigned int wrong = 0;
@@ -362,7 +427,11 @@ check_field_work(void)
   {
     const unsigned long S = lengths[k];
     if (split[k].multiplications != 0 || split[k].inversions != 0
-        || split[k].public_multiplications != N * S * T)
+        || split[k].public_multiplications != N * S * (T - 1))
+      wrong++;
+    if (drawn[k].multiplications != 0 || drawn[k].inversions != 0
+        || drawn[k].public_multiplications != N * S * (T - 1)
+        || (DRAWS_COUNTED && draws[k] != 1))
       wrong++;
     if (restore[k].inversions != T
         || restore[k].multiplications != restore[0].multiplications
@@ -370,19 +439,26 @@ check_field_work(void)
       wrong++;
   }
 
-  CHECK(wrong == 0,
+  CHECK(wrong == 0 && restores,
         "restoring %u, %u and %u bytes from %u shares takes %lu, %lu and %lu "
         "inversions and %lu, %lu and %lu general multiplications, and one "
         "multiplication by a prepared weight per share and byte (%lu, %lu, "
         "%lu); splitting into %u shares makes %lu, %lu and %lu general "
-        "multiplications and %u per share byte by a prepared index (%u wrong)",
+        "multiplications and %u per share byte by a prepared index (%lu, %lu, "
+        "%lu); split_secret makes the same and draws its coefficients in "
+        "%lu, %lu and %lu calls to the generator%s, and its shares restore "
+        "(%s) (%u wrong)",
         lengths[0], lengths[1], lengths[2], T, restore[0].inversions,
         restore[1].inversions, restore[2].inversions,
         restore[0].multiplications, restore[1].multiplications,
         restore[2].multiplications, restore[0].public_multiplications,
         restore[1].public_multiplications, restore[2].public_multiplications, N,
         split[0].multiplications, split[1].multiplications,
-        split[2].multiplications, T, wrong);
+        split[2].multiplications, T - 1, split[0].public_multiplications,
+        split[1].public_multiplications, split[2].public_multiplications,
+        draws[0], draws[1], draws[2],
+        DRAWS_COUNTED ? "" : " (not counted under Emscripten)",
+        restores ? "yes" : "no", wrong);
 }
 
 int

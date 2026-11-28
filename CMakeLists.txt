@@ -228,11 +228,27 @@ int main(void) { return 0; }" DEMOS_HAVE_FORTIFY_SOURCE_${level} FAIL_REGEX "war
     break()
   endif()
 endforeach()
-message(STATUS "_FORTIFY_SOURCE level of optimised builds: ${DEMOS_FORTIFY_LEVEL}")
+# Under AddressSanitizer a fortified call goes to __memcpy_chk and its
+# siblings, which the sanitizer may not intercept, so an over-read through
+# one could go unreported. The sanitizer builds (DEMOS_SANITIZE), the fuzz
+# library demos_fuzz and the fuzz harnesses are therefore not fortified:
+# they drop any level the compiler predefines (DEMOS_NO_FORTIFY_OPTIONS),
+# and the sanitizer checks every access itself.
+set(DEMOS_NO_FORTIFY_OPTIONS -U_FORTIFY_SOURCE)
+if(DEMOS_SANITIZE)
+  set(DEMOS_FORTIFY_OPTIONS ${DEMOS_NO_FORTIFY_OPTIONS})
+  message(STATUS "_FORTIFY_SOURCE: not used with the sanitizers")
+else()
+  message(STATUS "_FORTIFY_SOURCE level of optimised builds: ${DEMOS_FORTIFY_LEVEL}")
+endif()
 
 foreach(library IN LISTS DEMOS_LIBRARIES)
   set_target_properties(${library} PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON)
-  target_compile_options(${library} PRIVATE ${DEMOS_FORTIFY_OPTIONS})
+  if(library STREQUAL "demos_fuzz")
+    target_compile_options(${library} PRIVATE ${DEMOS_NO_FORTIFY_OPTIONS})
+  else()
+    target_compile_options(${library} PRIVATE ${DEMOS_FORTIFY_OPTIONS})
+  endif()
   target_compile_definitions(${library} PRIVATE
       ${DEMOS_SODIUM_DEFINITIONS}
       $<$<BOOL:${SODIUM_MINIMAL}>:MINIMAL>

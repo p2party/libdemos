@@ -28,6 +28,17 @@ stopped(const int signal_number)
   _exit(write(STDOUT_FILENO, message, sizeof message - 1) < 0 ? 2 : 0);
 }
 
+/* Only the copy may end in stopped: once it has returned, a later abort,
+ * such as the heap check in free, ends the program as usual and fails the
+ * test. */
+static void
+handle_signals(void (*handler)(int))
+{
+  signal(SIGABRT, handler);
+  signal(SIGTRAP, handler);
+  signal(SIGILL, handler);
+}
+
 int
 main(void)
 {
@@ -35,9 +46,10 @@ main(void)
   /* The compiler cannot know how much is copied. */
   volatile size_t extra = 1;
 
-  signal(SIGABRT, stopped);
-  signal(SIGTRAP, stopped);
-  signal(SIGILL, stopped);
+  printf("Expected next: the C library's report of a buffer overflow, which "
+         "is the check this test wants\n");
+  fflush(stdout);
+  handle_signals(stopped);
 
 #if DEMOS_FORTIFY_LEVEL >= 3
   /* Nor the size of the buffer. */
@@ -45,14 +57,17 @@ main(void)
   char *buffer = malloc(length);
   if (buffer == NULL) return 2;
   memcpy(buffer, source, length + extra);
+  handle_signals(SIG_DFL);
   /* Reading the buffer keeps the compiler from dropping the copy. */
   printf("FAIL: level 3 let a copy of %zu bytes into a buffer of %zu bytes "
          "allocated at run time through (first byte %d)\n",
          (size_t)(length + extra), (size_t)length, buffer[0]);
+  fflush(stdout);
   free(buffer);
 #else
   static char buffer[16];
   memcpy(buffer, source, sizeof buffer + extra);
+  handle_signals(SIG_DFL);
   printf("FAIL: level 2 let a copy of %zu bytes into a %zu-byte array "
          "through (first byte %d)\n",
          (size_t)(sizeof buffer + extra), sizeof buffer, buffer[0]);

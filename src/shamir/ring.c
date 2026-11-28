@@ -1,8 +1,12 @@
 /* Arithmetic in GF(2^8) modulo the AES polynomial x^8 + x^4 + x^3 + x + 1
- * (0x11b). The operands of multiply are secret bytes (coefficients and
- * shares), so no function here branches on an operand, indexes memory with
- * one or returns early: each executes the same instructions and touches the
- * same memory for every input. The operands are bytes (0 to 255). */
+ * (0x11b). The Shamir functions meet secret bytes (coefficients and shares)
+ * only in multiply_by, which multiplies a secret by the prepared multiples
+ * of a public value, and in add. multiply, inverse and divide see public
+ * values only: the share indices and the Lagrange weights. Still, no
+ * function here branches on an operand, indexes memory with one or returns
+ * early: each executes the same instructions and touches the same memory for
+ * every input, so a caller may pass a secret to any of them. The operands
+ * are bytes (0 to 255). */
 
 #include <stdint.h>
 
@@ -142,9 +146,12 @@ inverse(const unsigned int b)
 }
 
 /* a / b = a * b^254. Dividing by 0 returns 0, as the table arithmetic did.
- * The only caller, interpolate, divides by aX - bX for two x coordinates of
- * the shares, which are public and, as restore_secret checks, distinct, so
- * the divisor is never 0. */
+ * The only caller, lagrange_weights (polynomial.c), divides the product of
+ * the terms 0 - x_j by the product of the differences x_i - x_j, over every
+ * j other than i, for the x coordinates of the shares. Those are public, and
+ * restore_secret has checked that they are non-zero and distinct, so every
+ * difference is non-zero and so is their product (GF(2^8) has no zero
+ * divisors): no caller divides by 0 or by a secret. */
 static unsigned int
 divide(const unsigned int a, const unsigned int b)
 {

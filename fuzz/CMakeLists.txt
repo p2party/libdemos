@@ -22,8 +22,10 @@ endforeach()
 add_executable(fuzz_seeds seeds.c)
 target_link_libraries(fuzz_seeds demos_static)
 
-# The harnesses build with the warnings and the _FORTIFY_SOURCE level of
-# the project's own sources.
+# The harnesses build with the warnings of the project's own sources. They
+# are not fortified, like demos_fuzz: AddressSanitizer checks every access,
+# and a fortified call could hide an access from it (see the top-level
+# CMakeLists.txt).
 foreach(fuzz_target proof_fuzz merkle_fuzz shamir_fuzz decrypt_fuzz fuzz_seeds)
-  target_compile_options(${fuzz_target} PRIVATE ${DEMOS_WARNING_FLAGS} ${DEMOS_FORTIFY_OPTIONS})
+  target_compile_options(${fuzz_target} PRIVATE ${DEMOS_WARNING_FLAGS} ${DEMOS_NO_FORTIFY_OPTIONS})
 endforeach()

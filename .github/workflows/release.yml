@@ -21,11 +21,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The number of tests each package build must run. Linux runs all 23
+        # of a Release build, including the constant_time test under the
+        # valgrind installed below: this workflow also runs for release
+        # branches, which the test workflow does not cover. macOS has no
+        # valgrind (22). Windows has no shared-library export or
+        # interposition check, no fortified C library and no ELF or Mach-O
+        # table check (18).
         include:
-          - { runner: ubuntu-22.04, target: linux-x86_64 }
-          - { runner: macos-15-intel, target: macos-x86_64 }
-          - { runner: macos-15, target: macos-arm64 }
-          - { runner: windows-2025, target: windows-x86_64 }
+          - { runner: ubuntu-22.04, target: linux-x86_64, tests: 23 }
+          - { runner: macos-15-intel, target: macos-x86_64, tests: 22 }
+          - { runner: macos-15, target: macos-arm64, tests: 22 }
+          - { runner: windows-2025, target: windows-x86_64, tests: 18 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -34,15 +41,21 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
+      - name: Install valgrind for the constant-time test
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends valgrind libc6-dbg
       - name: Build the libraries and run the packaged consumers
         env:
           TARGET: ${{ matrix.target }}
+          TESTS: ${{ matrix.tests }}
         run: |
           if [[ "$RUNNER_OS" == Windows ]]; then
             export CC=gcc CXX=g++
             [[ "$(gcc -dumpmachine)" == x86_64-w64-mingw32 ]]
           fi
-          python scripts/build-native-package.py dist
+          python scripts/build-native-package.py dist --tests "$TESTS"
           archives=(dist/*-"$TARGET".tar.gz)
           [[ ${#archives[@]} == 1 && -f "${archives[0]}" ]]
           python scripts/check-native-package.py "${archives[0]}"

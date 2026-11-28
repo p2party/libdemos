@@ -12,9 +12,17 @@
  * polynomial with THRESHOLD - 1 random coefficients. The last byte of share
  * j is its x coordinate, j + 1.
  *
+ * Every random coefficient is drawn in one call, into shares 1 to
+ * THRESHOLD - 1, which hold (THRESHOLD - 1) * (SECRET_LEN + 1) bytes: byte i
+ * of share k is coefficient k of secret byte i. Each secret byte copies its
+ * coefficients into the local polynomial before any share byte i is
+ * written, and nothing else reads them, so every coefficient is overwritten
+ * by a share byte or an x coordinate before the function returns. shares
+ * must not overlap secret.
+ *
  * Returns 0; -1 if THRESHOLD < 2; -2 if SHARES_LEN < THRESHOLD; -3 if
  * SHARES_LEN > 255; -4 if SHARES_LEN * (SECRET_LEN + 1) exceeds UINT_MAX;
- * -5 if libsodium cannot be initialised. The polynomials are wiped.
+ * -5 if libsodium cannot be initialised. The polynomial is wiped.
  */
 int
 split_secret(const unsigned int SHARES_LEN, const unsigned int THRESHOLD,
@@ -37,10 +45,14 @@ split_secret(const unsigned int SHARES_LEN, const unsigned int THRESHOLD,
   for (size_t j = 0; j < SHARES_LEN; j++)
     ring_multiples((unsigned int)(j + 1), x[j]);
 
+  // THRESHOLD <= SHARES_LEN, so shares 1 to THRESHOLD - 1 exist.
+  randombytes_buf(&shares[SHARE_LEN], (size_t)(THRESHOLD - 1) * SHARE_LEN);
+
   for (size_t i = 0; i < SECRET_LEN; i++)
   {
-    randombytes_buf(&coefficients[1], THRESHOLD - 1);
     coefficients[0] = secret[i];
+    for (size_t k = 1; k < THRESHOLD; k++)
+      coefficients[k] = shares[k * SHARE_LEN + i];
 
     for (size_t j = 0; j < SHARES_LEN; j++)
     {

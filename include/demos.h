@@ -327,7 +327,14 @@ extern "C"
    * restore_secret returns 0, or -1 if SHARES_LEN < 2, -2 if
    * SHARES_LEN > 255, -3 if SHARES_LEN * (SECRET_LEN + 1) exceeds UINT_MAX,
    * -4 if an x coordinate is 0 or repeated. Fewer shares than the split's
-   * threshold restore an unrelated value. */
+   * threshold restore an unrelated value.
+   *
+   * Stack use: split_secret, split_secret_with_randomness and restore_secret
+   * each hold 2,295 bytes of fixed-size locals, whatever the lengths (255
+   * bytes of coefficients or x coordinates and 255 * 8 bytes of prepared
+   * multiples), plus small frames for the functions they call. An embedder
+   * with a small stack, such as a thread or a WebAssembly module with a
+   * reduced stack size, must leave room for them. */
   DEMOS_PUBLIC int split_secret(const unsigned int SHARES_LEN,
                                 const unsigned int THRESHOLD,
                                 const unsigned int SECRET_LEN,

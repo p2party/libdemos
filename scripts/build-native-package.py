@@ -60,6 +60,9 @@ def archive(directory, filename, epoch):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--tests", type=int, required=True,
+                        help="the number of tests the build must run; a test that was not "
+                             "registered on this platform then fails the package")
     args = parser.parse_args()
     destination = args.output.resolve()
     destination.mkdir(parents=True, exist_ok=True)
@@ -92,7 +95,11 @@ def main():
             f"-DCMAKE_C_COMPILER={compiler}", "-DCMAKE_C_FLAGS=" + " ".join(compile_flags),
         ], check=True)
         subprocess.run(["cmake", "--build", build, "--parallel", "4"], check=True)
-        subprocess.run(["ctest", "--test-dir", build, "--output-on-failure"], cwd=temporary, check=True)
+        tests = subprocess.run(["ctest", "--test-dir", build, "--output-on-failure", "--no-tests=error"],
+                               cwd=temporary, check=True, stdout=subprocess.PIPE, text=True).stdout
+        print(tests, end="")
+        if not re.search(rf"^100% tests passed(, 0 tests failed)? out of {args.tests}$", tests, re.M):
+            raise SystemExit(f"Expected {args.tests} tests to run and pass.")
 
         libraries = ["libdemos_static.a"]
         if system == "windows":

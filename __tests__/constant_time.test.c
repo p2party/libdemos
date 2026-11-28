@@ -14,7 +14,9 @@
  * TIMECOP). Each check marks its secret inputs undefined; memcheck then
  * reports every conditional jump or move and every memory address that
  * depends on them, which is what a timing or cache attacker can observe.
- * A check passes when its call adds no report. The outputs depend on the
+ * A check passes when its call adds no report and its result is right:
+ * equal to a known answer where the function is deterministic, and
+ * otherwise restored, verified or decrypted. The outputs depend on the
  * secrets too, so they are marked defined again before the test reads
  * them.
  *
@@ -23,23 +25,29 @@
  * nonces) come from libsodium's generator, whose output memcheck takes as
  * defined. Around those calls the test installs a generator that marks its
  * output undefined (drawing_secrets), and puts the system generator back
- * afterwards. Symmetric encryption draws only its nonce, which is public.
+ * afterwards; after each such call a check confirms that the system
+ * generator is back. Symmetric encryption draws only its nonce, which is
+ * public.
  *
  * Covered: the field arithmetic itself (included from src/shamir/ring.c),
  * the three Shamir entry points, and the library functions on the same
- * path whose secrets reach only constant-time code: random_bytes, SHA-512,
- * Ed25519 key generation (keypair, keypair_from_seed,
- * keypair_from_secret_key, generate_identities) and signing, symmetric
- * encryption, the commitment ladder and commit. Not covered, because their
- * outcome legitimately branches on a
- * value derived from a secret: decryption (whether the tag verifies),
- * asymmetric encryption and decryption (libsodium rejects an all-zero
- * shared secret), generate_proof (whether the identities open the
+ * path whose secrets reach only constant-time code: SHA-512, Ed25519 key
+ * generation (keypair, keypair_from_seed, keypair_from_secret_key,
+ * generate_identities) and signing, symmetric encryption, the commitment
+ * ladder and commit. Not covered, because their outcome legitimately
+ * branches on a value derived from a secret: decryption (whether the tag
+ * verifies), asymmetric encryption and decryption (libsodium rejects an
+ * all-zero shared secret), generate_proof (whether the identities open the
  * commit) and Argon2id (its second half addresses memory by data, by
- * design).
+ * design). random_bytes is not a check: nothing in it reads the bytes it
+ * draws, so memcheck could not report anything there.
  *
- * The last check is a control: a table read at a secret index must be
- * reported, so a run where memcheck saw nothing proves something. */
+ * Three controls come last, and each must be reported: a table read at an
+ * index marked secret, a table read at an index drawn through the marking
+ * generator, and a branch on a byte marked secret. So a run in which the
+ * checks saw nothing proves something. Finally the total number of reports
+ * in the run must equal the controls' reports, so a report outside every
+ * measured call fails the test too. */
 
 #define SECRET(buffer, len) VALGRIND_MAKE_MEM_UNDEFINED((buffer), (len))
 #define PUBLIC(buffer, len) VALGRIND_MAKE_MEM_DEFINED((buffer), (len))
@@ -68,12 +76,22 @@ marked_random(void)
 static const randombytes_implementation marked_generator
     = { marked_name, marked_random, NULL, NULL, marked_buf, NULL };
 
-/* Installs the marking generator, or puts the system generator back. */
+/* Installs the marking generator. */
 static void
-drawing_secrets(const int on)
+drawing_secrets(void)
 {
-  randombytes_set_implementation(on ? &marked_generator
-                                    : &randombytes_sysrandom_implementation);
+  randombytes_set_implementation(&marked_generator);
+}
+
+/* Puts the system generator back after the marked call named by call, and
+ * checks that it is back. */
+static void
+drawn_secrets(const char *call)
+{
+  randombytes_set_implementation(&randombytes_sysrandom_implementation);
+  CHECK(strcmp(randombytes_implementation_name(), "sysrandom") == 0,
+        "the system generator is back after %s (%s)", call,
+        randombytes_implementation_name());
 }
 
 static unsigned long
@@ -91,6 +109,21 @@ check_quiet(const char *call, const unsigned long before, const int correct)
         "%s: no branch or address depends on a secret (%lu memcheck "
         "reports), and the result is right (%s)",
         call, added, correct ? "yes" : "no");
+}
+
+/* 1 if the LEN bytes of value are the hexadecimal known answer. */
+static int
+known(const uint8_t *value, const size_t len, const char *hex)
+{
+  if (strlen(hex) != 2 * len) return 0;
+
+  for (size_t i = 0; i < len; i++)
+  {
+    unsigned int byte;
+    if (sscanf(&hex[2 * i], "%2x", &byte) != 1 || value[i] != byte) return 0;
+  }
+
+  return 1;
 }
 
 static void
@@ -156,11 +189,11 @@ check_shamir(void)
   /* split_secret draws its coefficients inside the call, through the
    * marking generator, so they are secret like the secret byte. */
   SECRET(secret, sizeof secret);
-  drawing_secrets(1);
+  drawing_secrets();
   before = reports();
   res = split_secret(N, T, S, secret, shares);
   const unsigned long split_reports = reports() - before;
-  drawing_secrets(0);
+  drawn_secrets("split_secret");
   PUBLIC(shares, sizeof shares);
   PUBLIC(secret, sizeof secret);
   const int restores = restore_secret(T, S, shares, restored) == 0
@@ -172,6 +205,20 @@ check_shamir(void)
         split_reports, res == 0 && restores ? "yes" : "no");
 }
 
+/* RFC 8032, section 7.1, test 1: the seed, its public key and the signature
+ * of the empty message. */
+#define RFC8032_SEED                                                           \
+  "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+#define RFC8032_PUBLIC_KEY                                                     \
+  "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+#define RFC8032_SIGNATURE                                                      \
+  "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"           \
+  "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+/* SHA-512 of the 32 bytes 0x00 to 0x1f (Python's hashlib). */
+#define SHA512_OF_0_TO_31                                                      \
+  "3d94eea49c580aef816935762be049559d6d1440dede12e6a125f1841fff8e6f"           \
+  "a9d71862a3e5746b571be3d187b0041046f52ebd850c7cbd5fde8ee38473b649"
+
 static void
 check_signatures_and_hashing(void)
 {
@@ -179,29 +226,21 @@ check_signatures_and_hashing(void)
   uint8_t pk[crypto_sign_ed25519_PUBLICKEYBYTES];
   uint8_t sk[crypto_sign_ed25519_SECRETKEYBYTES];
   uint8_t signature[crypto_sign_ed25519_BYTES];
-  uint8_t hash[crypto_hash_sha512_BYTES];
-  static const uint8_t message[] = "constant-time test";
+  uint8_t data[32], hash[crypto_hash_sha512_BYTES];
 
-  /* random_bytes and keypair draw the secret; keypair_from_secret_key reads
-   * only the public half of the secret key. */
-  drawing_secrets(1);
+  /* keypair draws the seed; keypair_from_secret_key reads only the public
+   * half of the secret key. */
+  drawing_secrets();
   unsigned long before = reports();
-  int res = random_bytes(sizeof seed, seed);
-  const unsigned long drawn_reports = reports() - before;
-  before = reports();
   const int generated = keypair(pk, sk);
   const unsigned long keypair_reports = reports() - before;
-  drawing_secrets(0);
-  CHECK(drawn_reports == 0 && res == 0,
-        "random_bytes (the bytes it draws): no branch or address depends on "
-        "a secret (%lu memcheck reports), and the result is right (%s)",
-        drawn_reports, res == 0 ? "yes" : "no");
+  drawn_secrets("keypair");
   PUBLIC(pk, sizeof pk);
   PUBLIC(sk + crypto_sign_ed25519_SEEDBYTES,
          crypto_sign_ed25519_PUBLICKEYBYTES);
   uint8_t pk_again[crypto_sign_ed25519_PUBLICKEYBYTES];
   before = reports();
-  res = keypair_from_secret_key(pk_again, sk);
+  int res = keypair_from_secret_key(pk_again, sk);
   check_quiet("keypair_from_secret_key (secret key)", before,
               res == 0 && memcmp(pk_again, pk, sizeof pk) == 0);
   CHECK(keypair_reports == 0 && generated == 0,
@@ -209,27 +248,38 @@ check_signatures_and_hashing(void)
         "secret (%lu memcheck reports), and the result is right (%s)",
         keypair_reports, generated == 0 ? "yes" : "no");
 
-  random_bytes(sizeof seed, seed);
-  SECRET(seed, sizeof seed);
+  for (unsigned int i = 0; i < sizeof data; i++)
+    data[i] = (uint8_t)i;
+  SECRET(data, sizeof data);
   before = reports();
-  res = sha512(sizeof seed, seed, hash);
+  res = sha512(sizeof data, data, hash);
   PUBLIC(hash, sizeof hash);
-  check_quiet("sha512 (data)", before, res == 0);
+  check_quiet("sha512 (data)", before,
+              res == 0 && known(hash, sizeof hash, SHA512_OF_0_TO_31));
 
+  for (unsigned int i = 0; i < sizeof seed; i++)
+  {
+    unsigned int byte;
+    sscanf(&RFC8032_SEED[2 * i], "%2x", &byte);
+    seed[i] = (uint8_t)byte;
+  }
+  SECRET(seed, sizeof seed);
   before = reports();
   res = keypair_from_seed(pk, sk, seed);
   PUBLIC(pk, sizeof pk);
-  check_quiet("keypair_from_seed (seed)", before, res == 0);
+  check_quiet("keypair_from_seed (seed)", before,
+              res == 0 && known(pk, sizeof pk, RFC8032_PUBLIC_KEY));
 
   /* The secret key's first half is the seed; its second half is the public
    * key, which keypair_from_seed derived from the seed and is public. */
   PUBLIC(sk, sizeof sk);
   SECRET(sk, crypto_sign_ed25519_SEEDBYTES);
   before = reports();
-  res = sign(sizeof message, message, sk, signature);
+  res = sign(0, NULL, sk, signature);
   PUBLIC(signature, sizeof signature);
   check_quiet("sign (secret key)", before,
-              res == 0 && verify(sizeof message, message, pk, signature) == 0);
+              res == 0
+                  && known(signature, sizeof signature, RFC8032_SIGNATURE));
 }
 
 static void
@@ -257,6 +307,17 @@ check_encryption(void)
               res == 0 && opens);
 }
 
+/* The ladder over three identities whose nonce i is the bytes 32i to
+ * 32i + 31 and whose public key i is the bytes 96 + 32i to 127 + 32i, and
+ * its commit after a previous commit of 64 bytes 0x5a, computed with
+ * Python's hmac and hashlib. */
+#define LADDER_DETAILS                                                         \
+  "a543ba015c2d5ffa5971c1737331c75b4a6eed125a5433a883c2efa86d7d1c12"           \
+  "7c722e243ba1f36593768efd3756b0e128cbffc2a557c37491b32b4316c80731"
+#define LADDER_COMMIT                                                          \
+  "510b96fe0d68db719a284090c3a79a34ac916a2453d3a2f0e9cc4fc5109f94fb"           \
+  "9b2e1a0b089a7dce3843a1298bf5c1929516a4db4be1ddd36584192311c7e5cf"
+
 static void
 check_commitments(void)
 {
@@ -271,52 +332,70 @@ check_commitments(void)
   uint8_t previous[crypto_hash_sha512_BYTES], current[crypto_hash_sha512_BYTES];
 
   /* generate_identities draws the nonces and the seeds. */
-  drawing_secrets(1);
+  drawing_secrets();
   unsigned long before = reports();
   int res = generate_identities(N, nonces, pks, sks);
   const unsigned long identities_reports = reports() - before;
-  drawing_secrets(0);
-  PUBLIC(pks, sizeof pks);
+  drawn_secrets("generate_identities");
   CHECK(identities_reports == 0 && res == 0,
         "generate_identities (the nonces and seeds it draws): no branch or "
         "address depends on a secret (%lu memcheck reports), and the result "
         "is right (%s)",
         identities_reports, res == 0 ? "yes" : "no");
-  random_bytes(sizeof previous, previous);
+
+  for (unsigned int i = 0; i < sizeof nonces; i++)
+    nonces[i] = (uint8_t)i;
+  for (unsigned int i = 0; i < sizeof pks; i++)
+    pks[i] = (uint8_t)(sizeof nonces + i);
+  memset(previous, 0x5a, sizeof previous);
 
   SECRET(nonces, sizeof nonces);
   before = reports();
   res = generate_commit_details(N, nonces, pks, details);
-  check_quiet("generate_commit_details (nonces)", before, res == 0);
+  PUBLIC(details, sizeof details);
+  check_quiet("generate_commit_details (nonces)", before,
+              res == 0 && known(details, sizeof details, LADDER_DETAILS));
 
+  /* The details are secret again for commit. */
+  SECRET(details, sizeof details);
   before = reports();
   res = commit(current, previous, details);
   PUBLIC(current, sizeof current);
-  check_quiet("commit (details)", before, res == 0);
+  check_quiet("commit (details)", before,
+              res == 0 && known(current, sizeof current, LADDER_COMMIT));
 }
 
-/* Controls: a table read at an index marked secret, and at an index drawn
- * through the marking generator, must each be reported; and the system
- * generator must be back in place. */
-static void
-check_control(void)
+/* Each control must be reported; returns the reports they made. */
+static unsigned long
+check_controls(void)
 {
   static const uint8_t table[256] = { 1, 2, 3 };
-  uint8_t index = 2, drawn = 0;
+  uint8_t index = 2, drawn = 0, bit = 1;
   volatile uint8_t read;
+  volatile unsigned int taken = 0;
+
+  printf("Expected next: memcheck's reports for the three controls below, "
+         "which must make them\n");
+  fflush(stdout);
 
   SECRET(&index, sizeof index);
   unsigned long before = reports();
   read = table[index];
   const unsigned long marked = reports() - before;
 
-  drawing_secrets(1);
+  drawing_secrets();
   random_bytes(sizeof drawn, &drawn);
-  drawing_secrets(0);
+  drawn_secrets("random_bytes in the control");
   before = reports();
   read = table[drawn];
   const unsigned long generated = reports() - before;
   (void)read;
+
+  SECRET(&bit, sizeof bit);
+  before = reports();
+  if (bit & 1) taken++;
+  const unsigned long branched = reports() - before;
+  (void)taken;
 
   CHECK(marked > 0,
         "control: a table read at an index marked secret is reported (%lu "
@@ -326,9 +405,12 @@ check_control(void)
         "control: a table read at an index drawn through the marking "
         "generator is reported (%lu memcheck reports)",
         generated);
-  CHECK(strcmp(randombytes_implementation_name(), "sysrandom") == 0,
-        "the system generator is back after the marked calls (%s)",
-        randombytes_implementation_name());
+  CHECK(branched > 0,
+        "control: a branch on a byte marked secret is reported (%lu memcheck "
+        "reports)",
+        branched);
+
+  return marked + generated + branched;
 }
 
 int
@@ -345,7 +427,13 @@ main(void)
   check_signatures_and_hashing();
   check_encryption();
   check_commitments();
-  check_control();
+  const unsigned long controls = check_controls();
+
+  const unsigned long total = reports();
+  CHECK(total == controls,
+        "memcheck reported only in the controls (%lu reports in the run, %lu "
+        "in the controls)",
+        total, controls);
 
   return check_summary("constant-time");
 }

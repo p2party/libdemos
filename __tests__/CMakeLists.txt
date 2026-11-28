@@ -28,11 +28,21 @@ add_test(NAME merkle_vectors
          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.py
                  --check ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.txt)
 # Every HAVE_* macro that a compiled libsodium source consults is probed by
-# cmake/SodiumConfigure.cmake or listed there with a reason.
+# cmake/SodiumConfigure.cmake or listed there with a reason, and every
+# quoted include resolves or is listed below. GCC and Clang (including
+# Apple's and Emscripten's) have both memory fences, so with them both
+# probes must have defined their macro: a probe that always failed would
+# otherwise pass as "probed".
+set(DEMOS_SODIUM_REQUIRED)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  set(DEMOS_SODIUM_REQUIRED HAVE_C11_MEMORY_FENCES HAVE_GCC_MEMORY_FENCES)
+endif()
 add_test(NAME sodium_configuration
          COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check-sodium-configuration.py
                  --root ${PROJECT_SOURCE_DIR} --sources ${DEMOS_SODIUM_SOURCES}
-                 --probed ${DEMOS_SODIUM_PROBED} --unset ${DEMOS_SODIUM_UNSET})
+                 --probed ${DEMOS_SODIUM_PROBED} --unset ${DEMOS_SODIUM_UNSET}
+                 --unresolved "randombytes_internal.h: randombytes.c includes it only under RANDOMBYTES_DEFAULT_IMPLEMENTATION, which libdemos never defines"
+                 --defined ${DEMOS_SODIUM_DEFINITIONS} --required ${DEMOS_SODIUM_REQUIRED})
 
 # The Shamir field arithmetic (src/shamir/ring.c), compiled on its own with
 # the library's options, holds no data, so it reads no table at a secret
