@@ -6,5 +6,6 @@
 #include "commit.c"
 #include "commit_details.c"
 #include "identities.c"
+#include "proof_message.c"
 #include "proof.c"
 #include "verify.c"

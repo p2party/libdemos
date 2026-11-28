@@ -13,6 +13,9 @@ extern "C"
 {
 #endif
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include "../libsodium/src/libsodium/include/sodium/crypto_aead_xchacha20poly1305.h"
 #include "../libsodium/src/libsodium/include/sodium/crypto_auth_hmacsha512.h"
 #include "../libsodium/src/libsodium/include/sodium/crypto_hash_sha512.h"
@@ -48,12 +51,12 @@ extern "C"
       const uint8_t secret_key[crypto_sign_ed25519_SECRETKEYBYTES]);
 
   DEMOS_PUBLIC int
-  sign(const int DATA_LEN, const uint8_t data[DATA_LEN],
+  sign(const unsigned int DATA_LEN, const uint8_t data[DATA_LEN],
        const uint8_t secret_key[crypto_sign_ed25519_SECRETKEYBYTES],
        uint8_t signature[crypto_sign_ed25519_BYTES]);
 
   DEMOS_PUBLIC int
-  verify(const int DATA_LEN, const uint8_t data[DATA_LEN],
+  verify(const unsigned int DATA_LEN, const uint8_t data[DATA_LEN],
          const uint8_t public_key[crypto_sign_ed25519_PUBLICKEYBYTES],
          const uint8_t signature[crypto_sign_ed25519_BYTES]);
 
@@ -142,8 +145,65 @@ extern "C"
                           const uint8_t in[crypto_hash_sha512_BYTES],
                           const uint8_t details[crypto_auth_hmacsha512_BYTES]);
 
+  /* Ownership proofs ("the ladder"). A receiver makes n identities
+   * (nonce_i, pk_i) with generate_identities. generate_commit_details chains
+   * them: D_0 = HMAC-SHA512(key nonce_0, pk_0) and, for i >= 1,
+   * k_i = HMAC-SHA512(key nonce_i, D_{i-1})[0:32], D_i = HMAC-SHA512(key k_i,
+   * pk_i). The new commit is commit(previous commit, D_{n-1}).
+   *
+   * A proof by identity r reveals identities r to n-1 and authorises one
+   * action in one domain until an expiry:
+   *
+   *   version (1) || suite (1) || expiry (8, big-endian) || previous commit
+   *   (64) || pk_r (32) || s_r (32) || (pk_j (32) || nonce_j (32)) for each
+   *   j > r || signature (64)
+   *
+   * where s_r is nonce_0 for r = 0 and k_r otherwise. Its length is
+   * DEMOS_PROOF_LEN(n - r). The signature is Ed25519 by identity r over
+   *
+   *   TH("demos/proof/v2", version || domain || suite || current commit ||
+   *      previous commit || n - r || action || expiry)
+   *
+   * with TH(tag, m) = SHA-512(len(tag) || tag || m), n - r and the expiry as
+   * 8 big-endian bytes. The domain is a caller-chosen 32-byte id of the
+   * chain, election or deployment; the action is a caller-computed 64-byte
+   * hash of what the proof authorises (for example the outputs of a
+   * transition). An expiry of 0 is invalid: every proof expires. Only suite
+   * 1, Ed25519, exists; the suite byte is on the wire for later suites.
+   *
+   * generate_proof returns 0, or -1 if IDENTITIES_LEN is 0 or above
+   * DEMOS_PROOF_MAX_IDENTITIES, -2 if expiry is 0, -3 if PROOF_LEN is not a
+   * proof length for 1 to IDENTITIES_LEN identities, -4 if secret_key's
+   * public key is not among public_keys, -5 if PROOF_LEN does not match that
+   * key's position, -6 if the identities and previous_commit do not open
+   * current_commit, -7 if signing fails. The proof buffer is untouched on -1
+   * to -5 and wiped on -6 and -7.
+   *
+   * verify_proof checks a proof for the expected domain and action at the
+   * caller's current time or height now (valid while now <= expiry). It
+   * returns n - r (higher means higher precedence), or -1 if PROOF_LEN is
+   * out of range, -2 if it is not a whole number of identities, -3 for an
+   * unknown version, -4 for an unknown suite, -5 for an expiry of 0, -6 if
+   * expired, -7 if the identities do not open current_commit, -8 if the
+   * signature does not verify. The protocol must still order and deduplicate
+   * the actions it accepts. */
+#define DEMOS_PROOF_VERSION 2
+#define DEMOS_PROOF_SUITE_ED25519 1
+#define DEMOS_PROOF_DOMAIN_BYTES 32
+#define DEMOS_PROOF_ACTION_BYTES crypto_hash_sha512_BYTES
+#define DEMOS_PROOF_IDENTITY_BYTES                                            \
+  (crypto_sign_ed25519_PUBLICKEYBYTES + crypto_auth_hmacsha512_KEYBYTES)
+#define DEMOS_PROOF_FIXED_BYTES                                               \
+  (10 + crypto_hash_sha512_BYTES + crypto_sign_ed25519_BYTES)
+#define DEMOS_PROOF_LEN(IDENTITIES)                                           \
+  (DEMOS_PROOF_FIXED_BYTES + (IDENTITIES) * DEMOS_PROOF_IDENTITY_BYTES)
+#define DEMOS_PROOF_MAX_IDENTITIES                                            \
+  ((0xFFFFFFFFu - DEMOS_PROOF_FIXED_BYTES) / DEMOS_PROOF_IDENTITY_BYTES)
+
   DEMOS_PUBLIC int generate_proof(
       const unsigned int PROOF_LEN, const unsigned int IDENTITIES_LEN,
+      const uint8_t domain[DEMOS_PROOF_DOMAIN_BYTES],
+      const uint8_t action[DEMOS_PROOF_ACTION_BYTES], const uint64_t expiry,
       const uint8_t current_commit[crypto_hash_sha512_BYTES],
       const uint8_t previous_commit[crypto_hash_sha512_BYTES],
       const uint8_t nonces[IDENTITIES_LEN * crypto_auth_hmacsha512_KEYBYTES],
@@ -154,6 +214,9 @@ extern "C"
 
   DEMOS_PUBLIC int
   verify_proof(const unsigned int PROOF_LEN,
+               const uint8_t domain[DEMOS_PROOF_DOMAIN_BYTES],
+               const uint8_t action[DEMOS_PROOF_ACTION_BYTES],
+               const uint64_t now,
                const uint8_t current_commit[crypto_hash_sha512_BYTES],
                const uint8_t proof[PROOF_LEN]);
 

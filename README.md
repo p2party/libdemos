@@ -24,6 +24,14 @@ The library also has mnemonic generation, validation and Ed25519 key pair from m
 
 Finally, you can calculate [Merkle roots](https://en.wikipedia.org/wiki/Merkle_tree), proofs and validate proofs from trees. 
 
+## Ownership proofs
+
+A receiver generates n identities, each a 32-byte nonce and an Ed25519 key pair. `generate_commit_details` chains them with HMAC-SHA512 in ladder order. `commit` combines the result with the previous commit as `TH("demos/commit/v2", details ‖ previous)`, where `TH(tag, m) = SHA-512(len(tag) ‖ tag ‖ m)`. The tag keeps a commitment apart from every Merkle tree node.
+
+Identity r proves ownership with `generate_proof`. The proof reveals identities r to n−1, and identity r signs it. The signature covers a format version, a 32-byte domain chosen by the caller (a chain, election or deployment ID), the signature suite, the current and previous commits, the number of identities in the proof, a 64-byte hash of the action the proof authorises, and an expiry. A copied proof therefore cannot be presented for another action, in another deployment or after its expiry. Every proof expires: an expiry of 0 is rejected.
+
+`verify_proof` takes the expected domain and action and the caller's current time or block height. It returns the number of identities in the proof, n − r, and a higher number takes precedence. The protocol that consumes proofs must still order the actions it accepts and reject a second use of a commit. Ed25519 is the only suite for now. The suite byte is part of the proof, so post-quantum suites can be added. [Proof layout and error codes](include/demos.h) · [Paper](https://arxiv.org/pdf/2302.14421)
+
 ## Files
 
 The [chacha20poly1305](src/chacha20poly1305) directory contains symmetric and asymmetric key encryption functions. The 
