@@ -24,8 +24,8 @@
  * to any constant, table or vector changes it; update it, and the README,
  * deliberately. */
 #define RULES_DIGEST_KAT                                                       \
-  "7bed740eff0dd054c3d75fd2604eb9d24085348f8d6ba137ceac7de7ed6e72e4"           \
-  "997a6273ce56f7c76cc83587149a5216652166c5ddeab71b19974956e93b2a2d"
+  "8a055a2080afaad1f8a16d3a2c9fde6df43d97dd0af96335e43587761c21da6e"           \
+  "b115d5aa4d31363f92ccb2c1653e83e41d9c825ad2c79541dea966c7429f6dc1"
 
 static demos_ledger_test_key keys[DEMOS_LEDGER_SUITES + 1]
                                  [FIXTURE_KEYS_PER_SUITE];
@@ -530,7 +530,24 @@ check_arguments_and_policies(void)
                              &m->policy, m->auths, 1, big,
                              DEMOS_LEDGER_MAX_WIRE_BYTES + 1, m->now_ms, &r)
                        : 1;
+
+  /* The first two pairs of the documented order, which the vectors file
+   * cannot hold (a NULL pointer, a wire of 131,073 bytes): the arguments
+   * before the policy, and the policy before the size. */
+  const int argument_first = demos_ledger_check_move(
+      &policies[0], m->auths, 1, NULL, m->len, m->now_ms, &r);
+  const int policy_first
+      = big ? demos_ledger_check_move(&policies[0], m->auths, 1, big,
+                                      DEMOS_LEDGER_MAX_WIRE_BYTES + 1,
+                                      m->now_ms, &r)
+            : 1;
   free(big);
+  CHECK(argument_first == DEMOS_LEDGER_E_ARGUMENT
+            && policy_first == DEMOS_LEDGER_E_POLICY,
+        "a NULL wire under an invalid policy is refused for the argument "
+        "(%s), and a wire of 131,073 bytes under an invalid policy for the "
+        "policy (%s)",
+        code_name(argument_first), code_name(policy_first));
   CHECK(largest != DEMOS_LEDGER_E_SIZE && over == DEMOS_LEDGER_E_SIZE,
         "a wire of 131,072 bytes is decoded (%s) and one of 131,073 is "
         "refused for its size (%s)",

@@ -204,9 +204,9 @@ def main(path):
     accepted = signature_stage = 0
     for v in document["vectors"]:
         name, code, wire = v["name"], v["code"], bytes.fromhex(v["wire"])
-        for auth in v["auths"]:
-            if bytes.fromhex(auth["id"]) != fixture_bytes("unit", auth["unit"], 64) \
-                    and not name.startswith("reject-record-for-another-unit"):
+        # Rejected vectors may carry a record for another unit on purpose.
+        for auth in v["auths"] if code == 0 else []:
+            if bytes.fromhex(auth["id"]) != fixture_bytes("unit", auth["unit"], 64):
                 failures.append(f"{name}: a record's unit ID is not fixture_bytes(unit, u)")
         try:
             kind, expiry, fee, inputs, outputs, body, witness, _ = check(

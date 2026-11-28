@@ -18,7 +18,7 @@
 #include "../test/fixtures.h"
 
 #define HASH DEMOS_LEDGER_HASH_BYTES
-#define MAX_VECTORS 96
+#define MAX_VECTORS 128
 #define CAPACITY (2 * DEMOS_LEDGER_MAX_WIRE_BYTES)
 #define TESTNET2 DEMOS_LEDGER_TESTNET2_SPEND_SUITES
 #define ALL_SUITES DEMOS_LEDGER_MOVE_SUITES
@@ -192,6 +192,407 @@ simple(struct build *b, const uint8_t suite, const uint32_t unit)
   unit_out(b, suite, 2, 10 * COIN - 3 * COIN - 11188000);
 }
 
+/* The vector as it stands must give code: the later fault of a pair,
+ * checked alone before the earlier one is added. */
+static void
+alone(const struct vector *v, const int code)
+{
+  demos_ledger_result r;
+  const int got = demos_ledger_check_move(
+      &v->policy, v->n_auths ? v->auths : NULL, v->n_auths, v->wire,
+      v->wire_len, v->now_ms, &r);
+
+  if (got != code)
+    fail("%s: its later fault alone gives %s, not %s", v->name, code_name(got),
+         code_name(code));
+}
+
+/* The offset of a field of a vector whose wire decodes. */
+static size_t
+field_at(const struct vector *v, const char *what, const size_t o)
+{
+  demos_ledger_decoded d;
+
+  if (demos_ledger_decode(v->wire, v->wire_len, &d) != 0 || o >= d.n_outputs)
+    fail("%s does not decode", v->name);
+  if (strcmp(what, "amount") == 0)
+    return (size_t)(d.outputs[o].commitment - v->wire) + HASH;
+  if (strcmp(what, "commitment") == 0)
+    return (size_t)(d.outputs[o].commitment - v->wire);
+  if (strcmp(what, "suite") == 0)
+    return (size_t)(d.outputs[o].commitment - v->wire) - 1;
+  if (strcmp(what, "unit 1") == 0)
+    return (size_t)(d.inputs[1].unit_id - v->wire);
+  if (strcmp(what, "signature 0") == 0)
+    return (size_t)(d.inputs[0].signature - v->wire);
+  fail("no field %s", what);
+  return 0;
+}
+
+static void
+set_u64(uint8_t *at, const uint64_t value)
+{
+  for (int i = 0; i < 8; i++)
+    at[i] = (uint8_t)(value >> (56 - 8 * i));
+}
+
+static void
+set_extra_len(struct vector *v, const unsigned int len)
+{
+  v->wire[54] = (uint8_t)(len >> 8);
+  v->wire[55] = (uint8_t)len;
+}
+
+/* Moves with two faults at checks that are next to each other in the order
+ * of include/demos_ledger.h. Each is first built with only its later fault,
+ * which must give that fault's code (alone), and then given its earlier
+ * fault; the vector expects the earlier code. */
+static void
+make_pairs(struct vector *ml_dsa, struct vector *ml_dsa_87,
+           struct vector *zero_inputs, struct vector *zero_outputs,
+           struct vector *non_canonical, struct vector *unknown_suite,
+           struct vector *output_type, struct vector *zero_expiry,
+           struct vector *too_far, struct vector *rule_one)
+{
+  const uint32_t reclaim = DEMOS_LEDGER_KIND_BIT(DEMOS_LEDGER_KIND_RECLAIM);
+  struct build b;
+  struct vector *v;
+
+  v = copy_of(ml_dsa, "reject-pair-policy-truncated",
+              "two faults: a policy that enables suite 5, and a wire of 10 "
+              "bytes; the policy is checked first",
+              DEMOS_LEDGER_E_POLICY);
+  v->wire_len = 10;
+  alone(v, DEMOS_LEDGER_E_TRUNCATED);
+  v->policy.spend_suites |= DEMOS_LEDGER_SUITE_BIT(5);
+
+  v = copy_of(
+      ml_dsa, "reject-pair-truncated-magic",
+      "two faults: a wire of 10 bytes, and the magic 0x51; the header's "
+      "length is checked first",
+      DEMOS_LEDGER_E_TRUNCATED);
+  v->wire[0] = 0x51;
+  alone(v, DEMOS_LEDGER_E_MAGIC);
+  v->wire_len = 10;
+
+  v = copy_of(ml_dsa, "reject-pair-magic-version",
+              "two faults: the magic 0x51, and version 3; the magic is "
+              "checked first",
+              DEMOS_LEDGER_E_MAGIC);
+  v->wire[2] = 3;
+  alone(v, DEMOS_LEDGER_E_VERSION);
+  v->wire[0] = 0x51;
+
+  v = copy_of(ml_dsa, "reject-pair-version-kind-unknown",
+              "two faults: version 3, and kind 10; the version is checked "
+              "first",
+              DEMOS_LEDGER_E_VERSION);
+  v->wire[3] = 10;
+  alone(v, DEMOS_LEDGER_E_KIND_UNKNOWN);
+  v->wire[2] = 3;
+
+  v = copy_of(ml_dsa, "reject-pair-kind-unknown-too-many-inputs",
+              "two faults: kind 10, and n_in 9 in the header; the kind is "
+              "checked first",
+              DEMOS_LEDGER_E_KIND_UNKNOWN);
+  v->wire[52] = 9;
+  alone(v, DEMOS_LEDGER_E_TOO_MANY_INPUTS);
+  v->wire[3] = 10;
+
+  v = copy_of(ml_dsa, "reject-pair-too-many-inputs-too-many-outputs",
+              "two faults: n_in 9 and n_out 17 in the header; the input count "
+              "is checked first",
+              DEMOS_LEDGER_E_TOO_MANY_INPUTS);
+  v->wire[53] = 17;
+  alone(v, DEMOS_LEDGER_E_TOO_MANY_OUTPUTS);
+  v->wire[52] = 9;
+
+  v = copy_of(ml_dsa, "reject-pair-too-many-outputs-extra-too-long",
+              "two faults: n_out 17, and extra_len 16,385; the output count "
+              "is checked first",
+              DEMOS_LEDGER_E_TOO_MANY_OUTPUTS);
+  set_extra_len(v, DEMOS_LEDGER_MAX_EXTRA_BYTES + 1);
+  alone(v, DEMOS_LEDGER_E_EXTRA_TOO_LONG);
+  v->wire[53] = 17;
+
+  v = copy_of(ml_dsa, "reject-pair-extra-too-long-kind-disabled",
+              "two faults: extra_len 16,385, and kind RECLAIM, which the "
+              "policy does not enable; the counts and extra_len are checked "
+              "before the policy's kinds",
+              DEMOS_LEDGER_E_EXTRA_TOO_LONG);
+  v->wire[3] = DEMOS_LEDGER_KIND_RECLAIM;
+  alone(v, DEMOS_LEDGER_E_KIND_DISABLED);
+  set_extra_len(v, DEMOS_LEDGER_MAX_EXTRA_BYTES + 1);
+
+  v = copy_of(ml_dsa, "reject-pair-kind-disabled-kind-unsupported",
+              "two faults: kind RECLAIM is not enabled, and this verifier "
+              "does not check it; the policy's kinds are checked first",
+              DEMOS_LEDGER_E_KIND_DISABLED);
+  v->wire[3] = DEMOS_LEDGER_KIND_RECLAIM;
+  v->policy.kinds |= reclaim;
+  alone(v, DEMOS_LEDGER_E_KIND_UNSUPPORTED);
+  v->policy.kinds &= ~reclaim;
+
+  v = copy_of(ml_dsa, "reject-pair-kind-unsupported-chain",
+              "two faults: kind RECLAIM, enabled but not checked here, and a "
+              "policy for another chain; the kind is checked first",
+              DEMOS_LEDGER_E_KIND_UNSUPPORTED);
+  v->policy = fixture_policy(1, TESTNET2);
+  alone(v, DEMOS_LEDGER_E_CHAIN);
+  v->wire[3] = DEMOS_LEDGER_KIND_RECLAIM;
+  v->policy.kinds |= reclaim;
+
+  v = copy_of(ml_dsa, "reject-pair-kind-disabled-chain",
+              "two faults: kind RECLAIM, which the policy does not enable, and "
+              "a policy for another chain; the kind is checked first",
+              DEMOS_LEDGER_E_KIND_DISABLED);
+  v->policy = fixture_policy(1, TESTNET2);
+  alone(v, DEMOS_LEDGER_E_CHAIN);
+  v->wire[3] = DEMOS_LEDGER_KIND_RECLAIM;
+
+  v = copy_of(ml_dsa, "reject-pair-too-many-inputs-chain",
+              "two faults: n_in 9 in the header, and a policy for another "
+              "chain; the counts are checked before the chain",
+              DEMOS_LEDGER_E_TOO_MANY_INPUTS);
+  v->policy = fixture_policy(1, TESTNET2);
+  alone(v, DEMOS_LEDGER_E_CHAIN);
+  v->wire[52] = 9;
+
+  v = copy_of(zero_inputs, "reject-pair-chain-no-inputs",
+              "two faults: a policy for another chain, and no input; the chain "
+              "is checked first",
+              DEMOS_LEDGER_E_CHAIN);
+  alone(v, DEMOS_LEDGER_E_NO_INPUTS);
+  v->policy = fixture_policy(1, TESTNET2);
+
+  v = copy_of(zero_outputs, "reject-pair-no-inputs-no-outputs",
+              "two faults: n_in 0 and n_out 0; the inputs are counted first",
+              DEMOS_LEDGER_E_NO_INPUTS);
+  alone(v, DEMOS_LEDGER_E_NO_OUTPUTS);
+  v->wire[52] = 0;
+
+  v = copy_of(non_canonical, "reject-pair-no-outputs-extra",
+              "two faults: n_out 0, and extra_len 1 in a TRANSFER; the outputs "
+              "are counted first",
+              DEMOS_LEDGER_E_NO_OUTPUTS);
+  alone(v, DEMOS_LEDGER_E_EXTRA);
+  v->wire[53] = 0;
+
+  v = copy_of(
+      unknown_suite, "reject-pair-extra-suite-unknown",
+      "two faults: extra_len 1 in a TRANSFER, and an output to suite 6; "
+      "the kind's extra rule is checked before the lists are decoded",
+      DEMOS_LEDGER_E_EXTRA);
+  alone(v, DEMOS_LEDGER_E_SUITE_UNKNOWN);
+  set_extra_len(v, 1);
+
+  v = copy_of(output_type, "reject-pair-suite-not-ledger-output-type",
+              "two faults: the input's suite is 5, and the first output has "
+              "type 3; the lists are decoded in wire order, the input first",
+              DEMOS_LEDGER_E_SUITE_NOT_LEDGER);
+  alone(v, DEMOS_LEDGER_E_OUTPUT_TYPE);
+  v->wire[DEMOS_LEDGER_HEADER_BYTES + HASH] = DEMOS_LEDGER_SUITE_ML_DSA_44;
+
+  v = copy_of(unknown_suite, "reject-pair-suite-unknown-trailing",
+              "two faults: an output to suite 6, and a byte after the last "
+              "signature; the lists are decoded before trailing bytes count",
+              DEMOS_LEDGER_E_SUITE_UNKNOWN);
+  const size_t suite_at = field_at(ml_dsa, "suite", 0);
+  v->wire[v->wire_len++] = 0;
+  v->wire[suite_at] = DEMOS_LEDGER_SUITE_ML_DSA_65;
+  alone(v, DEMOS_LEDGER_E_TRAILING);
+  v->wire[suite_at] = 6;
+
+  v = copy_of(ml_dsa_87, "reject-pair-trailing-spend-suite",
+              "two faults: a byte after the last signature, and an input of "
+              "suite 3 under the Testnet 2 policy; the wire is decoded before "
+              "the policy's suites",
+              DEMOS_LEDGER_E_TRAILING);
+  v->policy = fixture_policy(0, TESTNET2);
+  alone(v, DEMOS_LEDGER_E_SPEND_SUITE_DISABLED);
+  v->wire[v->wire_len++] = 0;
+
+  v = copy_of(ml_dsa_87, "reject-pair-spend-suite-receive-suite",
+              "two faults: an input of suite 3, and a unit output of suite 3, "
+              "both disabled; every input's suite is checked before any "
+              "output's",
+              DEMOS_LEDGER_E_SPEND_SUITE_DISABLED);
+  v->policy = fixture_policy(0, TESTNET2);
+  v->policy.spend_suites = ALL_SUITES;
+  alone(v, DEMOS_LEDGER_E_RECEIVE_SUITE_DISABLED);
+  v->policy.spend_suites = TESTNET2;
+
+  start(&b, 0);
+  input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 73, COIN);
+  unit_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 60, 0);
+  unit_out(&b, DEMOS_LEDGER_SUITE_SLH_DSA_SHAKE_256S, 61, COIN);
+  v = sign_as(&b, "reject-pair-receive-suite-amount",
+              "two faults: output 1 to suite 4, which Testnet 2 disables, and "
+              "output 0 of 0 base units; every output's suite is checked "
+              "before any amount",
+              DEMOS_LEDGER_E_RECEIVE_SUITE_DISABLED);
+  v->policy.receive_suites = ALL_SUITES;
+  alone(v, DEMOS_LEDGER_E_AMOUNT);
+  v->policy.receive_suites = TESTNET2;
+
+  start(&b, 0);
+  input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 74, 3);
+  unit_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 62, 3);
+  unit_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 63, 0);
+  v = sign_as(&b, "reject-pair-amount-rule-amount",
+              "two faults: output 0 of 3 under the power-of-two rule, and "
+              "output 1 of 0; each output's range and rule are checked before "
+              "the next output's",
+              DEMOS_LEDGER_E_AMOUNT_RULE);
+  alone(v, DEMOS_LEDGER_E_AMOUNT);
+  v->policy.amount_rule = DEMOS_LEDGER_AMOUNT_POWER_OF_TWO;
+
+  v = copy_of(rule_one, "reject-pair-amount-amount-rule",
+              "two faults in one output: 0 base units, which the rule ONE also "
+              "forbids; the range is checked before the rule",
+              DEMOS_LEDGER_E_AMOUNT);
+  alone(v, DEMOS_LEDGER_E_AMOUNT_RULE);
+  set_u64(&v->wire[field_at(rule_one, "amount", 0)], 0);
+
+  start(&b, 0);
+  input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 75, COIN);
+  input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 75, COIN);
+  unit_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 64, 2 * COIN);
+  unit_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 64, 0);
+  v = sign_as(&b, "reject-pair-amount-duplicate-input",
+              "two faults: output 1 of 0 base units, and the same unit twice; "
+              "the amounts are checked before duplicates",
+              DEMOS_LEDGER_E_AMOUNT);
+  const size_t amount_at = field_at(v, "amount", 1);
+  set_u64(&v->wire[amount_at], 1);
+  v->wire[field_at(v, "commitment", 1)] ^= 1;
+  alone(v, DEMOS_LEDGER_E_DUPLICATE_INPUT);
+  set_u64(&v->wire[amount_at], 0);
+
+  start(&b, 0);
+  input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 76, COIN);
+  input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 76, COIN);
+  unit_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 65, COIN);
+  unit_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 65, COIN);
+  v = sign_as(&b, "reject-pair-duplicate-input-duplicate-output",
+              "two faults: the same unit twice, and two outputs to one "
+              "commitment; inputs are compared first",
+              DEMOS_LEDGER_E_DUPLICATE_INPUT);
+  const size_t unit_at = field_at(v, "unit 1", 0);
+  v->wire[unit_at] ^= 1;
+  alone(v, DEMOS_LEDGER_E_DUPLICATE_OUTPUT);
+  v->wire[unit_at] ^= 1;
+
+  start(&b, 0);
+  input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 77, 2 * COIN);
+  unit_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 66, COIN);
+  unit_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 66, COIN);
+  b.body.expiry_ms = 0;
+  v = sign_as(&b, "reject-pair-duplicate-output-expiry-zero",
+              "two faults: two outputs to one commitment, and expiry_ms 0; "
+              "duplicates are checked before the expiry",
+              DEMOS_LEDGER_E_DUPLICATE_OUTPUT);
+  const size_t commitment_at = field_at(v, "commitment", 1);
+  v->wire[commitment_at] ^= 1;
+  alone(v, DEMOS_LEDGER_E_EXPIRY_ZERO);
+  v->wire[commitment_at] ^= 1;
+
+  v = copy_of(zero_expiry, "reject-pair-expiry-zero-expired",
+              "two faults: expiry_ms 0, which is also before the time of the "
+              "check; 0 is checked first",
+              DEMOS_LEDGER_E_EXPIRY_ZERO);
+  set_u64(&v->wire[36], 1);
+  alone(v, DEMOS_LEDGER_E_EXPIRED);
+  set_u64(&v->wire[36], 0);
+
+  v = copy_of(too_far, "reject-pair-expiry-too-far-auth-count",
+              "two faults: expiry_ms more than 24 hours ahead, and no record; "
+              "the expiry is checked before the records",
+              DEMOS_LEDGER_E_EXPIRY_TOO_FAR);
+  v->n_auths = 0;
+  const uint64_t far = too_far->now_ms + DEMOS_LEDGER_MAX_EXPIRY_MS + 1;
+  set_u64(&v->wire[36], too_far->now_ms + FIXTURE_HOUR_MS);
+  alone(v, DEMOS_LEDGER_E_AUTH_COUNT);
+  set_u64(&v->wire[36], far);
+
+  v = copy_of(ml_dsa, "reject-pair-auth-count-auth-mismatch",
+              "two faults: two records for one input, and a first record for "
+              "another unit; the number of records is checked first",
+              DEMOS_LEDGER_E_AUTH_COUNT);
+  v->auths[0].id[0] ^= 1;
+  alone(v, DEMOS_LEDGER_E_AUTH_MISMATCH);
+  v->auths[1] = v->auths[0];
+  v->n_auths = 2;
+
+  v = copy_of(ml_dsa, "reject-pair-auth-mismatch-auth-amount",
+              "two faults in one record: another unit, and amount 0; a record "
+              "is matched to its input before its amount is checked",
+              DEMOS_LEDGER_E_AUTH_MISMATCH);
+  v->auths[0].amount = 0;
+  alone(v, DEMOS_LEDGER_E_AUTH_AMOUNT);
+  v->auths[0].id[0] ^= 1;
+
+  start(&b, 0);
+  input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 78, COIN);
+  input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 1, 79, COIN);
+  unit_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 67, 2 * COIN);
+  struct vector *two = sign_as(
+      &b, "reject-pair-auth-amount-auth-mismatch",
+      "two faults: record 0 has amount 0, and record 1 is for another unit; "
+      "each record is checked whole before the next",
+      DEMOS_LEDGER_E_AUTH_AMOUNT);
+  two->auths[1].id[0] ^= 1;
+  alone(two, DEMOS_LEDGER_E_AUTH_MISMATCH);
+  two->auths[0].amount = 0;
+
+  v = copy_of(ml_dsa, "reject-pair-auth-amount-conservation",
+              "two faults: a record of amount 0, which also leaves the move "
+              "unbalanced; the record's amount is checked first",
+              DEMOS_LEDGER_E_AUTH_AMOUNT);
+  v->auths[0].amount += 1;
+  alone(v, DEMOS_LEDGER_E_CONSERVATION);
+  v->auths[0].amount = 0;
+
+  v = copy_of(ml_dsa, "reject-pair-conservation-opening",
+              "two faults: the record's amount is one more than the outputs "
+              "and the fee, and its commitment is not the key's; conservation "
+              "is checked first",
+              DEMOS_LEDGER_E_CONSERVATION);
+  v->auths[0].commitment[0] ^= 1;
+  alone(v, DEMOS_LEDGER_E_OPENING);
+  v->auths[0].amount += 1;
+
+  v = copy_of(ml_dsa, "reject-pair-conservation-signature",
+              "two faults: the record's amount is one more than the outputs "
+              "and the fee, and a signature bit is flipped; conservation is "
+              "checked first",
+              DEMOS_LEDGER_E_CONSERVATION);
+  v->wire[v->wire_len - 1] ^= 1;
+  alone(v, DEMOS_LEDGER_E_SIGNATURE);
+  v->auths[0].amount += 1;
+
+  v = copy_of(ml_dsa, "reject-pair-opening-signature",
+              "two faults: the record's commitment is not the key's, and a "
+              "signature bit is flipped; the opening is checked first",
+              DEMOS_LEDGER_E_OPENING);
+  v->wire[v->wire_len - 1] ^= 1;
+  alone(v, DEMOS_LEDGER_E_SIGNATURE);
+  v->auths[0].commitment[0] ^= 1;
+
+  start(&b, 0);
+  input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 80, COIN);
+  input(&b, DEMOS_LEDGER_SUITE_SLH_DSA_SHA2_192S, 0, 81, COIN);
+  unit_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 68, 2 * COIN);
+  v = sign_as(&b, "reject-pair-opening-of-input-1-signature-of-input-0",
+              "two faults: input 0's signature has a flipped bit, and input "
+              "1's record commitment is not its key's; every opening is "
+              "checked before any signature",
+              DEMOS_LEDGER_E_OPENING);
+  v->wire[field_at(v, "signature 0", 0)] ^= 1;
+  alone(v, DEMOS_LEDGER_E_SIGNATURE);
+  v->auths[1].commitment[0] ^= 1;
+}
+
 static void
 make_vectors(void)
 {
@@ -337,7 +738,8 @@ make_vectors(void)
   /* Expiry. */
   simple(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 25);
   b.body.expiry_ms = 0;
-  sign_as(&b, "reject-zero-expiry", "expiry_ms 0", DEMOS_LEDGER_E_EXPIRY_ZERO);
+  struct vector *zero_expiry = sign_as(&b, "reject-zero-expiry", "expiry_ms 0",
+                                       DEMOS_LEDGER_E_EXPIRY_ZERO);
 
   simple(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 26);
   b.body.expiry_ms = FIXTURE_NOW_MS - 1;
@@ -346,9 +748,10 @@ make_vectors(void)
 
   simple(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 27);
   b.body.expiry_ms = FIXTURE_NOW_MS + DEMOS_LEDGER_MAX_EXPIRY_MS + 1;
-  sign_as(&b, "reject-expiry-more-than-24-hours-ahead",
-          "expiry_ms 86,400,001 ms after the time of the check",
-          DEMOS_LEDGER_E_EXPIRY_TOO_FAR);
+  struct vector *too_far
+      = sign_as(&b, "reject-expiry-more-than-24-hours-ahead",
+                "expiry_ms 86,400,001 ms after the time of the check",
+                DEMOS_LEDGER_E_EXPIRY_TOO_FAR);
 
   /* Conservation. */
   simple(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 28);
@@ -384,10 +787,11 @@ make_vectors(void)
     b.body.extra = extra;
     b.body.extra_len = 1;
   }
-  sign_as(&b, "reject-non-canonical-count",
-          "a signed TRANSFER whose extra_len is 1, with one extra byte: a "
-          "count the kind fixes at 0",
-          DEMOS_LEDGER_E_EXTRA);
+  struct vector *non_canonical = sign_as(
+      &b, "reject-non-canonical-count",
+      "a signed TRANSFER whose extra_len is 1, with one extra byte: a "
+      "count the kind fixes at 0",
+      DEMOS_LEDGER_E_EXTRA);
 
   v = copy_of(ml_dsa, "reject-truncated",
               "accept-ml-dsa-65 without its last byte",
@@ -423,10 +827,11 @@ make_vectors(void)
   v->wire[54] = (uint8_t)((DEMOS_LEDGER_MAX_EXTRA_BYTES + 1) >> 8);
   v->wire[55] = (uint8_t)(DEMOS_LEDGER_MAX_EXTRA_BYTES + 1);
 
-  v = copy_of(ml_dsa, "reject-output-type", "an output of type 3",
-              DEMOS_LEDGER_E_OUTPUT_TYPE);
-  v->wire[DEMOS_LEDGER_HEADER_BYTES + DEMOS_LEDGER_INPUT_FIXED_BYTES
-          + DEMOS_LEDGER_ML_DSA_65_PUBLIC_KEY_BYTES] = 3;
+  struct vector *output_type
+      = copy_of(ml_dsa, "reject-output-type", "an output of type 3",
+                DEMOS_LEDGER_E_OUTPUT_TYPE);
+  output_type->wire[DEMOS_LEDGER_HEADER_BYTES + DEMOS_LEDGER_INPUT_FIXED_BYTES
+                    + DEMOS_LEDGER_ML_DSA_65_PUBLIC_KEY_BYTES] = 3;
 
   /* Signed, so that only a decoder that masks the type's bits accepts it. */
   simple(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 62);
@@ -454,14 +859,16 @@ make_vectors(void)
 
   start(&b, 0);
   unit_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 22, COIN);
-  sign_as(&b, "reject-zero-inputs", "a TRANSFER with no input",
-          DEMOS_LEDGER_E_NO_INPUTS);
+  struct vector *zero_inputs
+      = sign_as(&b, "reject-zero-inputs", "a TRANSFER with no input",
+                DEMOS_LEDGER_E_NO_INPUTS);
 
   start(&b, COIN);
   input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 34, COIN);
-  sign_as(&b, "reject-zero-outputs",
-          "a signed TRANSFER with no output whose input pays exactly the fee",
-          DEMOS_LEDGER_E_NO_OUTPUTS);
+  struct vector *zero_outputs = sign_as(
+      &b, "reject-zero-outputs",
+      "a signed TRANSFER with no output whose input pays exactly the fee",
+      DEMOS_LEDGER_E_NO_OUTPUTS);
 
   start(&b, 0);
   for (uint32_t i = 0; i < DEMOS_LEDGER_MAX_INPUTS + 1; i++)
@@ -523,8 +930,9 @@ make_vectors(void)
   start(&b, 0);
   input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 50, COIN);
   unit_out(&b, 6, 28, COIN);
-  sign_as(&b, "reject-unknown-suite", "an output to suite 6",
-          DEMOS_LEDGER_E_SUITE_UNKNOWN);
+  struct vector *unknown_suite
+      = sign_as(&b, "reject-unknown-suite", "an output to suite 6",
+                DEMOS_LEDGER_E_SUITE_UNKNOWN);
 
   /* Amounts. */
   start(&b, COIN);
@@ -545,9 +953,10 @@ make_vectors(void)
   input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 54, 2);
   unit_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 31, 2);
   b.policy.amount_rule = DEMOS_LEDGER_AMOUNT_ONE;
-  sign_as(&b, "reject-amount-rule-one",
-          "an output of 2 under the amount rule ONE (a voting ledger)",
-          DEMOS_LEDGER_E_AMOUNT_RULE);
+  struct vector *rule_one
+      = sign_as(&b, "reject-amount-rule-one",
+                "an output of 2 under the amount rule ONE (a voting ledger)",
+                DEMOS_LEDGER_E_AMOUNT_RULE);
 
   start(&b, 0);
   input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 55, (UINT64_C(1) << 20) + 1);
@@ -658,6 +1067,9 @@ make_vectors(void)
               DEMOS_LEDGER_E_POLICY);
   v->policy.spend_suites
       |= DEMOS_LEDGER_SUITE_BIT(DEMOS_LEDGER_SUITE_ML_DSA_44);
+
+  make_pairs(ml_dsa, ml_dsa_87, zero_inputs, zero_outputs, non_canonical,
+             unknown_suite, output_type, zero_expiry, too_far, rule_one);
 }
 
 /* Runs every vector through the verifier, with an exact-size copy of its
