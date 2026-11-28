@@ -16,7 +16,26 @@
 #include "../include/demos_ledger.h"
 #include "move_internal.h"
 
+/* libdemos's tagged hash and its ownership-proof statement: the same
+ * sources the core library compiles, compiled here too, so there is one
+ * implementation of each. They come with the vendored libsodium's SHA-512,
+ * which this library links. */
+#include "../src/utils/tagged_hash.c"
+
+#include "../src/proof_statement.c"
+
 #define HASH DEMOS_LEDGER_HASH_BYTES
+
+/* The statement is the core library's: its version, domain and action. */
+_Static_assert(DEMOS_LEDGER_STATEMENT_VERSION == DEMOS_PROOF_VERSION,
+               "the statement version is the ownership proof's");
+_Static_assert(DEMOS_LEDGER_CHAIN_ID_BYTES == DEMOS_PROOF_DOMAIN_BYTES,
+               "the chain ID is the statement's domain");
+_Static_assert(HASH == DEMOS_PROOF_ACTION_BYTES
+                   && HASH == crypto_hash_sha512_BYTES,
+               "the move ID is the statement's action");
+_Static_assert(sizeof DEMOS_LEDGER_STATEMENT_TAG == sizeof DEMOS_PROOF_TAG,
+               "the statement tag is the ownership proof's");
 
 static const demos_ledger_suite_info suites[DEMOS_LEDGER_SUITES] = {
   { DEMOS_LEDGER_ML_DSA_65_ALGORITHM, DEMOS_LEDGER_ML_DSA_65_PUBLIC_KEY_BYTES,
@@ -98,6 +117,29 @@ load_u64(const uint8_t in[8])
   return value;
 }
 
+void
+demos_ledger_tagged_hash(const char *tag, const demos_ledger_part *parts,
+                         const size_t n, uint8_t out[HASH])
+{
+  crypto_hash_sha512_state state;
+
+  demos_tagged_hash_init(&state, tag);
+  for (size_t i = 0; i < n; i++)
+    crypto_hash_sha512_update(&state, parts[i].data, parts[i].len);
+  crypto_hash_sha512_final(&state, out);
+}
+
+void
+demos_ledger_statement(const uint8_t chain_id[DEMOS_LEDGER_CHAIN_ID_BYTES],
+                       const uint8_t suite, const uint8_t commitment[HASH],
+                       const uint8_t previous[HASH], const uint8_t action[HASH],
+                       const uint64_t expiry_ms, uint8_t out[HASH])
+{
+  demos_proof_message(out, DEMOS_PROOF_VERSION, chain_id, suite, commitment,
+                      previous, DEMOS_LEDGER_STATEMENT_IDENTITIES, action,
+                      expiry_ms);
+}
+
 /* 0 if a move may use the suite, else why not. */
 static int
 suite_in_moves(const uint8_t suite)
@@ -106,6 +148,26 @@ suite_in_moves(const uint8_t suite)
 
   if (info == NULL) return DEMOS_LEDGER_E_SUITE_UNKNOWN;
   if (!info->in_moves) return DEMOS_LEDGER_E_SUITE_NOT_LEDGER;
+  return 0;
+}
+
+int
+demos_ledger_owner_v2(const uint8_t chain_id[DEMOS_LEDGER_CHAIN_ID_BYTES],
+                      const uint8_t suite, const uint8_t nonce_hash[HASH],
+                      const uint8_t pk_hash[HASH], uint8_t out[HASH])
+{
+  if (chain_id == NULL || nonce_hash == NULL || pk_hash == NULL || out == NULL)
+    return DEMOS_LEDGER_E_ARGUMENT;
+
+  const int usable = suite_in_moves(suite);
+  if (usable != 0) return usable;
+
+  const demos_ledger_part parts[4]
+      = { { chain_id, DEMOS_LEDGER_CHAIN_ID_BYTES },
+          { &suite, 1 },
+          { nonce_hash, HASH },
+          { pk_hash, HASH } };
+  demos_ledger_tagged_hash(DEMOS_LEDGER_TAG_OWNER, parts, 4, out);
   return 0;
 }
 

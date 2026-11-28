@@ -235,6 +235,18 @@ extern "C"
     DEMOS_LEDGER_E_PROVIDER = -36
   };
 
+  /* The owner commitment v2 of a key: TH("p2party/ledger/v2/owner", chain ID
+   * || u8 suite || SHA-512(nonce) || SHA-512(public key)). nonce_hash and
+   * pk_hash are the two SHA-512 values. Returns 0, DEMOS_LEDGER_E_ARGUMENT
+   * for a NULL pointer, DEMOS_LEDGER_E_SUITE_UNKNOWN or
+   * DEMOS_LEDGER_E_SUITE_NOT_LEDGER for a suite no move may use. */
+  DEMOS_LEDGER_PUBLIC int
+  demos_ledger_owner_v2(const uint8_t chain_id[DEMOS_LEDGER_CHAIN_ID_BYTES],
+                        uint8_t suite,
+                        const uint8_t nonce_hash[DEMOS_LEDGER_HASH_BYTES],
+                        const uint8_t pk_hash[DEMOS_LEDGER_HASH_BYTES],
+                        uint8_t out[DEMOS_LEDGER_HASH_BYTES]);
+
 #ifdef __cplusplus
 }
 #endif

@@ -64,4 +64,24 @@ typedef struct
 int demos_ledger_decode(const uint8_t *wire, size_t len,
                         demos_ledger_decoded *out);
 
+/* TH(tag, parts[0] || ... || parts[n - 1]) with libdemos's tagged hash. */
+typedef struct
+{
+  const uint8_t *data;
+  size_t len;
+} demos_ledger_part;
+
+void demos_ledger_tagged_hash(const char *tag, const demos_ledger_part *parts,
+                              size_t n, uint8_t out[DEMOS_LEDGER_HASH_BYTES]);
+
+/* An input's authorization statement (see demos_ledger.h), built by
+ * libdemos's ownership-proof statement function. */
+void demos_ledger_statement(const uint8_t chain_id[DEMOS_LEDGER_CHAIN_ID_BYTES],
+                            uint8_t suite,
+                            const uint8_t commitment[DEMOS_LEDGER_HASH_BYTES],
+                            const uint8_t previous[DEMOS_LEDGER_HASH_BYTES],
+                            const uint8_t action[DEMOS_LEDGER_HASH_BYTES],
+                            uint64_t expiry_ms,
+                            uint8_t out[DEMOS_LEDGER_HASH_BYTES]);
+
 #endif
