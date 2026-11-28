@@ -25,6 +25,12 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME merkle_vectors
            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.py
                    --check ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.txt)
+  # Every HAVE_* macro that a compiled libsodium source consults is probed by
+  # cmake/SodiumConfigure.cmake or listed there with a reason.
+  add_test(NAME sodium_configuration
+           COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check-sodium-configuration.py
+                   --root ${PROJECT_SOURCE_DIR} --sources ${DEMOS_SODIUM_SOURCES}
+                   --probed ${DEMOS_SODIUM_PROBED} --unset ${DEMOS_SODIUM_UNSET})
 endif()
 
 # The Shamir field arithmetic (src/shamir/ring.c), compiled on its own with
