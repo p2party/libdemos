@@ -99,6 +99,13 @@ check_accepted(const struct fuzz_input *in, const demos_ledger_result *r)
 
   if (demos_ledger_decode(in->wire, in->wire_len, &d) != 0) abort();
 
+  /* The signer's wire is the body and one signature per input, and
+   * nothing else: the accepted wire has exactly that length. */
+  size_t signed_len = d.body_len;
+  for (size_t i = 0; i < d.n_inputs; i++)
+    signed_len += d.inputs[i].signature_len;
+  if (signed_len != in->wire_len) abort();
+
   /* The body, encoded again from what was decoded. */
   memset(&body, 0, sizeof body);
   body.kind = d.kind;
