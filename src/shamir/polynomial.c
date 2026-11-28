@@ -1,3 +1,5 @@
+#include "shamir.h"
+
 #include "ring.c"
 
 static unsigned int

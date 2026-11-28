@@ -21,6 +21,7 @@ This release fixes the defects that a security audit found in the voting library
 ### Fixed
 
 - Shamir sharing evaluated the wrong polynomial whenever every random coefficient of a byte was zero, reading before its buffer. About one in nine threshold-2 splits of a 32-byte key could not be restored. `split_secret_with_randomness` wrote past its coefficient buffer whenever the secret was longer than the threshold.
+- The Shamir field arithmetic no longer reads lookup tables at indices taken from secret bytes, which a process sharing the CPU cache could observe. Multiplication is carry-less with masks instead of branches, and division multiplies by b^254 through a fixed chain of multiplications, so the instructions and memory accesses are the same for every byte. Shares and restored secrets are byte-identical to before. On ARM64, restoring is about 30 times slower and splitting up to 3 times slower.
 - Encryption silently reused a stale nonce when an internal allocation failed, and ignored AEAD failures.
 - The asymmetric decryption leaked memory on every call and checked the wrong pointer after an allocation.
 - `random_number_in_range` had undefined behaviour for empty, reversed and large ranges.

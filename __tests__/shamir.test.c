@@ -291,6 +291,131 @@ check_all_zero_coefficients(const unsigned int SECRET_LEN,
   free(coefficients);
 }
 
+/* Known answers recorded with the table-based field arithmetic of 6933f99,
+ * before ring.c became constant-time: for fixed secrets and coefficients,
+ * every share byte and every restored byte must be identical. The restores
+ * include fewer shares than the threshold, shares in reverse order and
+ * point sets that no split produced, so splitting and restoring reach
+ * products and quotients of every kind. The inputs come from xorshift32. */
+static uint32_t kat_state;
+
+static uint8_t
+kat_byte(void)
+{
+  kat_state ^= kat_state << 13;
+  kat_state ^= kat_state >> 17;
+  kat_state ^= kat_state << 5;
+
+  return (uint8_t)(kat_state >> 24);
+}
+
+static void
+kat_fill(uint8_t *buffer, const size_t len)
+{
+  for (size_t i = 0; i < len; i++)
+    buffer[i] = kat_byte();
+}
+
+static void
+kat_hex(char *hex, const uint8_t *bytes, const size_t len)
+{
+  for (size_t i = 0; i < len; i++)
+    snprintf(&hex[2 * i], 3, "%02x", bytes[i]);
+}
+
+static void
+check_known_answers(void)
+{
+  /* SHARES_LEN, THRESHOLD, SECRET_LEN */
+  static const unsigned int cases[][3] = {
+    { 2, 2, 1 },   { 3, 2, 32 },    { 5, 3, 33 },
+    { 16, 9, 64 }, { 255, 101, 8 }, { 255, 255, 4 },
+  };
+  /* The three shares of the second case, one per line, and SHA-512 over
+   * every share and restored value of all cases. */
+  static const char second_shares[]
+      = "5eb61dad7faad969c9269a42768459d1ea5851b3a2a94997f27e2f37a35bbaba01"
+        "39419b8bcbf3206be37e065adaf3adfd4c382ed8556c92de06c622feabc15e7702"
+        "ede51060a7c4779c0cbf7252bede08102e18f208f12fdb10a3aed0b95ab702c503";
+  static const char expected_digest[]
+      = "e6ad00b11c91fef3057ecd27316a8b2a046513cc4b365da74dbd53a03c20ef8f"
+        "f34b99c93215b4f299bb8b7294b9224bf5caddead0d592b24ecfcee49fbae2d2";
+
+  static uint8_t secret[64], restored[64], coefficients[255 * 64];
+  static uint8_t shares[255 * 65], picked[255 * 65];
+  static char hex[2 * 3 * 33 + 1];
+  crypto_hash_sha512_state state;
+  uint8_t digest[crypto_hash_sha512_BYTES];
+  unsigned int errors = 0, shares_match = 0;
+
+  crypto_hash_sha512_init(&state);
+  kat_state = 0x2545f491u;
+  for (unsigned int c = 0; c < sizeof cases / sizeof cases[0]; c++)
+  {
+    const unsigned int N = cases[c][0], T = cases[c][1], S = cases[c][2];
+    const size_t SHARE = (size_t)S + 1;
+
+    kat_fill(secret, S);
+    kat_fill(coefficients, (size_t)S * T);
+    if (split_secret_with_randomness(N, T, S, secret, S * T, coefficients,
+                                     shares)
+        != 0)
+      errors++;
+    crypto_hash_sha512_update(&state, shares, N * SHARE);
+    if (c == 1)
+    {
+      kat_hex(hex, shares, N * SHARE);
+      shares_match = strcmp(hex, second_shares) == 0;
+    }
+
+    /* The first T, the last T and all N shares, the first T - 1 shares and
+     * all N shares in reverse order. */
+    const unsigned int starts[3] = { 0, N - T, 0 };
+    const unsigned int counts[3] = { T, T, N };
+    for (unsigned int k = 0; k < 3; k++)
+    {
+      if (restore_secret(counts[k], S, &shares[starts[k] * SHARE], restored)
+          != 0)
+        errors++;
+      crypto_hash_sha512_update(&state, restored, S);
+    }
+    if (T > 2)
+    {
+      if (restore_secret(T - 1, S, shares, restored) != 0) errors++;
+      crypto_hash_sha512_update(&state, restored, S);
+    }
+    for (unsigned int j = 0; j < N; j++)
+      memcpy(&picked[j * SHARE], &shares[(N - 1 - j) * SHARE], SHARE);
+    if (restore_secret(N, S, picked, restored) != 0) errors++;
+    crypto_hash_sha512_update(&state, restored, S);
+
+    /* N points with random y and the x coordinates 1 to N in a random
+     * order: an arbitrary polynomial of degree N - 1, evaluated at 0. */
+    for (unsigned int j = 0; j < N; j++)
+    {
+      kat_fill(&picked[j * SHARE], S);
+      picked[j * SHARE + S] = (uint8_t)(j + 1);
+    }
+    for (unsigned int j = N - 1; j > 0; j--)
+    {
+      const unsigned int other = kat_byte() % (j + 1);
+      const uint8_t x = picked[j * SHARE + S];
+      picked[j * SHARE + S] = picked[other * SHARE + S];
+      picked[other * SHARE + S] = x;
+    }
+    if (restore_secret(N, S, picked, restored) != 0) errors++;
+    crypto_hash_sha512_update(&state, restored, S);
+  }
+  crypto_hash_sha512_final(&state, digest);
+  kat_hex(hex, digest, sizeof digest);
+
+  CHECK(errors == 0 && shares_match && strcmp(hex, expected_digest) == 0,
+        "splits and restores of fixed inputs are byte-identical to the table "
+        "arithmetic of 6933f99 (%u errors, listed shares %s, SHA-512 of all "
+        "outputs %s)",
+        errors, shares_match ? "match" : "differ", hex);
+}
+
 /* The original large-threshold case: 255 shares, threshold 101. */
 static void
 check_large_threshold(void)
@@ -337,6 +462,7 @@ main(void)
   check_with_randomness(2, 5);
   check_with_randomness(1, 7);
   check_large_threshold();
+  check_known_answers();
 
   return check_summary("Shamir");
 }

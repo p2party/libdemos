@@ -2,7 +2,7 @@
 # The build type and DEMOS_SANITIZE decide optimisation and instrumentation.
 # The suites link the shipped static library; only the fault-injection suite
 # links demos_static_test, which can make any library allocation fail.
-set(DEMOS_TEST_SUITES commit shamir crypto merkle edge)
+set(DEMOS_TEST_SUITES commit shamir ring crypto merkle edge)
 
 foreach(suite IN LISTS DEMOS_TEST_SUITES)
   add_executable(${suite}_test ./${suite}.test.c)
@@ -25,6 +25,23 @@ if(Python3_Interpreter_FOUND)
   add_test(NAME merkle_vectors
            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.py
                    --check ${CMAKE_CURRENT_SOURCE_DIR}/vectors/merkle.txt)
+endif()
+
+# The Shamir field arithmetic (src/shamir/ring.c), compiled on its own with
+# the library's options, holds no data, so it reads no table at a secret
+# index. Sanitizers add data of their own, so the check runs in
+# uninstrumented builds.
+if(Python3_Interpreter_FOUND AND NOT DEMOS_SANITIZE
+   AND (EMSCRIPTEN OR CMAKE_EXECUTABLE_FORMAT MATCHES "^(ELF|MACHO)$"))
+  add_library(ring_object OBJECT ./ring_object.c)
+  set_target_properties(ring_object PROPERTIES C_STANDARD 99 POSITION_INDEPENDENT_CODE ON
+                                               C_VISIBILITY_PRESET hidden)
+  target_compile_definitions(ring_object PRIVATE
+                             $<TARGET_PROPERTY:demos_static,COMPILE_DEFINITIONS>)
+  target_compile_options(ring_object PRIVATE $<TARGET_PROPERTY:demos_static,COMPILE_OPTIONS>)
+  add_test(NAME ring_has_no_tables
+           COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/scripts/check-no-data-tables.py
+                   $<TARGET_OBJECTS:ring_object>)
 endif()
 
 add_executable(faults_test ./faults.test.c)
@@ -99,8 +116,8 @@ if(EMSCRIPTEN)
   # Node runs every suite: they read their vectors from the host file system
   # (NODERAWFS), Argon2id needs 64 MiB (memory growth), and the value main
   # returns is the process's exit status (EXIT_RUNTIME).
-  foreach(test_target commit_test shamir_test crypto_test merkle_test edge_test
-                      faults_test init_test random_source_test
+  foreach(test_target commit_test shamir_test ring_test crypto_test merkle_test
+                      edge_test faults_test init_test random_source_test
                       no_random_source_test)
     target_link_options(${test_target} PRIVATE
                         -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sEXIT_RUNTIME=1)
