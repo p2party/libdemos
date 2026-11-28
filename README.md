@@ -87,7 +87,7 @@ A binding that compiles the sources with its own build should do the following:
 - Do not use `-pthread`.
 - Do not define any `randombytes_*` function: libsodium's `randombytes.c` provides the generator.
 - Provide at least 64 MiB of memory for Argon2id, or allow memory growth.
-- libsodium's source finds `crypto.getRandomValues` through `window` or `self`, and otherwise loads Node's `crypto` with `require`. An ES module running under Node has neither, so it must set `Module.getRandomValue` to a function that returns a uniformly random 32-bit unsigned integer from `crypto.getRandomValues` before its first call. Without one, every call that needs randomness throws.
+- libsodium's source takes `crypto.getRandomValues` from `window` or `self`, and otherwise loads Node's `crypto` module with `require`. Under Node, Emscripten's output defines `require` whenever `node` is in its `-sENVIRONMENT` list, which it is by default; an ES module (`-sEXPORT_ES6`) gets it through `createRequire`. Such a module needs nothing more. A binding must set `Module.getRandomValue`, to a function that returns a uniformly random 32-bit unsigned integer from `crypto.getRandomValues`, before its first call when its module can run under Node without that `require`: an ES module built without `node` in `-sENVIRONMENT` (for example `-sENVIRONMENT=web,worker`), or a module that a bundler rewrote so that `require` is gone. Without a source, every call that needs randomness throws `No secure random number generator found`.
 
 ## License
 
