@@ -1,3 +1,4 @@
+#include "./utils/memory.c"
 #include "./chacha20poly1305/chacha20poly1305.c"
 #include "./merkle/merkle.c"
 #include "./shamir/shamir.c"

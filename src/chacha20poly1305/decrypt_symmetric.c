@@ -1,47 +1,35 @@
 #include "chacha20poly1305.h"
 
+/**
+ * Reads nonce || ciphertext || tag and writes ENCRYPTED_LEN - 40 plaintext
+ * bytes to data. Nothing is allocated.
+ *
+ * Returns 0 on success, -1 if ENCRYPTED_LEN is below 40 and -2 if the tag
+ * does not authenticate the ciphertext and additional data, in which case
+ * data is wiped.
+ */
 int
 decrypt_chachapoly_symmetric(
-    const unsigned int ENCRYPTED_LEN,
-    const uint8_t encrypted_data[ENCRYPTED_LEN],
-    const uint8_t key[crypto_aead_chacha20poly1305_ietf_KEYBYTES],
-    const unsigned int ADDITIONAL_DATA_LEN,
-    const uint8_t additional_data[ADDITIONAL_DATA_LEN],
-    uint8_t data[ENCRYPTED_LEN - crypto_aead_chacha20poly1305_ietf_NPUBBYTES
-                 - crypto_aead_chacha20poly1305_ietf_ABYTES])
+    const unsigned int ENCRYPTED_LEN, const uint8_t *encrypted_data,
+    const uint8_t key[crypto_aead_xchacha20poly1305_ietf_KEYBYTES],
+    const unsigned int ADDITIONAL_DATA_LEN, const uint8_t *additional_data,
+    uint8_t *data)
 {
-  unsigned long long DATA_LEN = ENCRYPTED_LEN
-                                - crypto_aead_chacha20poly1305_ietf_NPUBBYTES
-                                - crypto_aead_chacha20poly1305_ietf_ABYTES;
+  if (ENCRYPTED_LEN < DEMOS_AEAD_OVERHEAD) return -1;
 
-  uint8_t *nonce
-      = malloc(sizeof(uint8_t[crypto_aead_chacha20poly1305_ietf_NPUBBYTES]));
-  if (nonce == NULL) return -1;
+  const size_t DATA_LEN = (size_t)ENCRYPTED_LEN - DEMOS_AEAD_OVERHEAD;
+  unsigned long long DECRYPTED_LEN = 0;
 
-  memcpy(nonce, encrypted_data, crypto_aead_chacha20poly1305_ietf_NPUBBYTES);
-
-  int CIPHERTEXT_LEN
-      = ENCRYPTED_LEN - crypto_aead_chacha20poly1305_ietf_NPUBBYTES;
-  uint8_t *ciphertext = malloc(sizeof(uint8_t[CIPHERTEXT_LEN]));
-  if (ciphertext == NULL)
+  const int decrypted = crypto_aead_xchacha20poly1305_ietf_decrypt(
+      data, &DECRYPTED_LEN, NULL, encrypted_data + DEMOS_AEAD_NONCE_BYTES,
+      ENCRYPTED_LEN - DEMOS_AEAD_NONCE_BYTES, additional_data,
+      ADDITIONAL_DATA_LEN, encrypted_data, key);
+  if (decrypted != 0 || DECRYPTED_LEN != DATA_LEN)
   {
-    free(nonce);
+    sodium_memzero(data, DATA_LEN);
 
     return -2;
   }
 
-  memcpy(ciphertext,
-         encrypted_data + crypto_aead_chacha20poly1305_ietf_NPUBBYTES,
-         CIPHERTEXT_LEN);
-
-  int decrypted = crypto_aead_chacha20poly1305_ietf_decrypt(
-      data, &DATA_LEN, NULL, ciphertext, CIPHERTEXT_LEN, additional_data,
-      ADDITIONAL_DATA_LEN, nonce, key);
-
-  free(ciphertext);
-  free(nonce);
-
-  if (decrypted == 0) return 0;
-
-  return -3;
+  return 0;
 }

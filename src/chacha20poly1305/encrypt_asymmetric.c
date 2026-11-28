@@ -1,124 +1,95 @@
 #include "chacha20poly1305.h"
 
-/* Returns (nonce || encrypted_data || auth tag) */
+/**
+ * Encrypts data from the sender's Ed25519 secret key to the receiver's
+ * Ed25519 public key. Both keys are converted to X25519 and crypto_kx derives
+ * the key; the sender takes the server role and encrypts with its
+ * transmission key, which is the receiver's reception key. That key is
+ * BLAKE2b-512(X25519 shared secret || receiver key || sender key)[0:32], so it
+ * is bound to both keys and to the direction of the message.
+ *
+ * Writes nonce || ciphertext || tag to encrypted, which must hold
+ * DATA_LEN + 40 bytes and must not overlap data. The nonce is drawn from the
+ * system generator straight into encrypted after the key exists, with no
+ * allocation in between.
+ *
+ * Returns 0 on success; -1 if DATA_LEN + 40 exceeds UINT_MAX; -2 if the
+ * guarded key memory cannot be allocated; -3 if the secret key cannot be
+ * converted; -4 if its X25519 public key cannot be derived; -5 if the
+ * receiver's public key is not a valid Ed25519 point; -6 if the key exchange
+ * fails; -7 if the AEAD call fails. encrypted is untouched on -1 to -6 and
+ * wiped on -7.
+ */
 int
 encrypt_chachapoly_asymmetric(
-    const unsigned int DATA_LEN, const uint8_t data[DATA_LEN],
+    const unsigned int DATA_LEN, const uint8_t *data,
     const uint8_t receiver_public_key[crypto_sign_ed25519_PUBLICKEYBYTES],
     const uint8_t sender_secret_key[crypto_sign_ed25519_SECRETKEYBYTES],
-    const unsigned int ADDITIONAL_DATA_LEN,
-    const uint8_t additional_data[ADDITIONAL_DATA_LEN],
-    uint8_t encrypted[crypto_aead_chacha20poly1305_ietf_NPUBBYTES + DATA_LEN
-                      + crypto_aead_chacha20poly1305_ietf_ABYTES])
+    const unsigned int ADDITIONAL_DATA_LEN, const uint8_t *additional_data,
+    uint8_t *encrypted)
 {
-  unsigned long long CIPHERTEXT_LEN
-      = DATA_LEN + crypto_aead_chacha20poly1305_ietf_ABYTES;
-  uint8_t *ciphertext = (uint8_t *)malloc(sizeof(uint8_t[CIPHERTEXT_LEN]));
-  if (ciphertext == NULL) return -1;
+  if (DATA_LEN > UINT_MAX - DEMOS_AEAD_OVERHEAD) return -1;
 
-  uint8_t *sender_x25519_pk = (uint8_t *)malloc(
-      sizeof(uint8_t[crypto_aead_chacha20poly1305_KEYBYTES]));
-  if (sender_x25519_pk == NULL)
+  const size_t ENCRYPTED_LEN = (size_t)DATA_LEN + DEMOS_AEAD_OVERHEAD;
+  uint8_t sender_x25519_pk[crypto_scalarmult_curve25519_BYTES];
+  uint8_t receiver_x25519_pk[crypto_scalarmult_curve25519_BYTES];
+  unsigned long long CIPHERTEXT_LEN = 0;
+  int res;
+
+  uint8_t *keys = demos_secure_alloc(DEMOS_KX_KEYS_LEN);
+  if (keys == NULL) return -2;
+
+  if (crypto_sign_ed25519_sk_to_curve25519(&keys[DEMOS_KX_SECRET],
+                                           sender_secret_key)
+      != 0)
   {
-    free(ciphertext);
-
-    return -2;
+    res = -3;
+    goto done;
   }
 
-  uint8_t *sender_x25519_sk = (uint8_t *)sodium_malloc(
-      sizeof(uint8_t[crypto_scalarmult_curve25519_BYTES]));
-  if (sender_x25519_sk == NULL)
+  if (crypto_scalarmult_curve25519_base(sender_x25519_pk,
+                                        &keys[DEMOS_KX_SECRET])
+      != 0)
   {
-    free(ciphertext);
-    free(sender_x25519_pk);
-
-    return -3;
+    res = -4;
+    goto done;
   }
 
-  int converted_sk = crypto_sign_ed25519_sk_to_curve25519(sender_x25519_sk,
-                                                          sender_secret_key);
-  if (converted_sk != 0)
+  if (crypto_sign_ed25519_pk_to_curve25519(receiver_x25519_pk,
+                                           receiver_public_key)
+      != 0)
   {
-    free(sender_x25519_pk);
-    sodium_free(sender_x25519_sk);
-    free(ciphertext);
-
-    return -4;
+    res = -5;
+    goto done;
   }
 
-  crypto_scalarmult_curve25519_base(sender_x25519_pk, sender_x25519_sk);
-
-  uint8_t *receiver_x25519_pk
-      = malloc(sizeof(uint8_t[crypto_scalarmult_curve25519_BYTES]));
-  if (receiver_x25519_pk == NULL)
+  if (crypto_kx_server_session_keys(&keys[DEMOS_KX_RX], &keys[DEMOS_KX_TX],
+                                    sender_x25519_pk, &keys[DEMOS_KX_SECRET],
+                                    receiver_x25519_pk)
+      != 0)
   {
-    free(sender_x25519_pk);
-    sodium_free(sender_x25519_sk);
-    free(ciphertext);
-
-    return -5;
+    res = -6;
+    goto done;
   }
 
-  int converted_pk = crypto_sign_ed25519_pk_to_curve25519(receiver_x25519_pk,
-                                                          receiver_public_key);
-  if (converted_pk != 0)
-  {
-    free(receiver_x25519_pk);
-    free(sender_x25519_pk);
-    sodium_free(sender_x25519_sk);
-    free(ciphertext);
+  randombytes_buf(encrypted, DEMOS_AEAD_NONCE_BYTES);
 
-    return -6;
+  if (crypto_aead_xchacha20poly1305_ietf_encrypt(
+          encrypted + DEMOS_AEAD_NONCE_BYTES, &CIPHERTEXT_LEN, data, DATA_LEN,
+          additional_data, ADDITIONAL_DATA_LEN, NULL, encrypted,
+          &keys[DEMOS_KX_TX])
+          != 0
+      || CIPHERTEXT_LEN != (unsigned long long)DATA_LEN + DEMOS_AEAD_TAG_BYTES)
+  {
+    sodium_memzero(encrypted, ENCRYPTED_LEN);
+    res = -7;
+    goto done;
   }
 
-  uint8_t *server_tx
-      = sodium_malloc(sizeof(uint8_t[crypto_kx_SESSIONKEYBYTES]));
-  if (server_tx == NULL)
-  {
-    free(receiver_x25519_pk);
-    free(sender_x25519_pk);
-    sodium_free(sender_x25519_sk);
-    free(ciphertext);
+  res = 0;
 
-    return -7;
-  }
+done:
+  demos_secure_free(keys, DEMOS_KX_KEYS_LEN);
 
-  int created = crypto_kx_server_session_keys(
-      NULL, server_tx, sender_x25519_pk, sender_x25519_sk, receiver_x25519_pk);
-  // free(sender_x25519_pk);
-  free(receiver_x25519_pk);
-  free(sender_x25519_pk);
-  sodium_free(sender_x25519_sk);
-  if (created != 0)
-  {
-    sodium_free(server_tx);
-    free(ciphertext);
-
-    return -8;
-  }
-
-  uint8_t *nonce
-      = malloc(sizeof(uint8_t[crypto_aead_chacha20poly1305_ietf_NPUBBYTES]));
-  if (nonce == NULL)
-  {
-    sodium_free(server_tx);
-    free(ciphertext);
-
-    return -9;
-  }
-
-  calculate_nonce(nonce);
-  crypto_aead_chacha20poly1305_ietf_encrypt(
-      ciphertext, &CIPHERTEXT_LEN, data, DATA_LEN, additional_data,
-      ADDITIONAL_DATA_LEN, NULL, nonce, server_tx);
-  sodium_free(server_tx);
-
-  memcpy(encrypted, nonce, crypto_aead_chacha20poly1305_ietf_NPUBBYTES);
-  free(nonce);
-
-  memcpy(encrypted + crypto_aead_chacha20poly1305_ietf_NPUBBYTES, ciphertext,
-         CIPHERTEXT_LEN);
-  free(ciphertext);
-
-  return 0;
+  return res;
 }

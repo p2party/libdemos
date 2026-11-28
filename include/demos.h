@@ -13,7 +13,7 @@ extern "C"
 {
 #endif
 
-#include "../libsodium/src/libsodium/include/sodium/crypto_aead_chacha20poly1305.h"
+#include "../libsodium/src/libsodium/include/sodium/crypto_aead_xchacha20poly1305.h"
 #include "../libsodium/src/libsodium/include/sodium/crypto_auth_hmacsha512.h"
 #include "../libsodium/src/libsodium/include/sodium/crypto_hash_sha512.h"
 #include "../libsodium/src/libsodium/include/sodium/crypto_kx.h"
@@ -57,14 +57,41 @@ extern "C"
          const uint8_t public_key[crypto_sign_ed25519_PUBLICKEYBYTES],
          const uint8_t signature[crypto_sign_ed25519_BYTES]);
 
+  /* Authenticated encryption with XChaCha20-Poly1305 (IETF). Every output is
+   * nonce (24 bytes) || ciphertext (DATA_LEN bytes) || tag (16 bytes), so
+   * encrypted holds DATA_LEN + 40 bytes and a decrypted message has
+   * ENCRYPTED_LEN - 40 bytes. Each encryption draws a fresh random nonce
+   * straight into the output. Outputs must not overlap inputs.
+   *
+   * The asymmetric functions convert the Ed25519 keys to X25519 and derive
+   * the key with crypto_kx (sender as server, receiver as client); the key
+   * is bound to both public keys and to the direction of the message. Keys
+   * are static, so there is no forward secrecy.
+   *
+   * encrypt_chachapoly_asymmetric returns 0, or -1 if DATA_LEN + 40 exceeds
+   * UINT_MAX, -2 if guarded key memory cannot be allocated, -3 or -4 if the
+   * sender's key cannot be converted, -5 if the receiver's public key is not
+   * a valid point, -6 if the key exchange fails, -7 if encryption fails.
+   * encrypted is untouched on -1 to -6 and wiped on -7.
+   *
+   * decrypt_chachapoly_asymmetric returns 0, or -1 if ENCRYPTED_LEN < 40,
+   * -2 to -6 as above for the receiver's and sender's keys, -7 if the tag
+   * does not authenticate the ciphertext and additional data. data is
+   * untouched on -1 to -6 and wiped on -7.
+   *
+   * encrypt_chachapoly_symmetric allocates nothing and returns 0, or -1 if
+   * DATA_LEN + 40 exceeds UINT_MAX, -2 if encryption fails (encrypted is
+   * wiped). decrypt_chachapoly_symmetric returns 0, or -1 if
+   * ENCRYPTED_LEN < 40, -2 if the tag does not authenticate (data is
+   * wiped). */
   DEMOS_PUBLIC int encrypt_chachapoly_asymmetric(
       const unsigned int DATA_LEN, const uint8_t data[DATA_LEN],
       const uint8_t receiver_public_key[crypto_sign_ed25519_PUBLICKEYBYTES],
       const uint8_t sender_secret_key[crypto_sign_ed25519_SECRETKEYBYTES],
       const unsigned int ADDITIONAL_DATA_LEN,
       const uint8_t additional_data[ADDITIONAL_DATA_LEN],
-      uint8_t encrypted[crypto_aead_chacha20poly1305_ietf_NPUBBYTES + DATA_LEN
-                        + crypto_aead_chacha20poly1305_ietf_ABYTES]);
+      uint8_t encrypted[crypto_aead_xchacha20poly1305_ietf_NPUBBYTES + DATA_LEN
+                        + crypto_aead_xchacha20poly1305_ietf_ABYTES]);
 
   DEMOS_PUBLIC int decrypt_chachapoly_asymmetric(
       const unsigned int ENCRYPTED_LEN,
@@ -73,27 +100,27 @@ extern "C"
       const uint8_t receiver_secret_key[crypto_sign_ed25519_SECRETKEYBYTES],
       const unsigned int ADDITIONAL_DATA_LEN,
       const uint8_t additional_data[ADDITIONAL_DATA_LEN],
-      uint8_t data[ENCRYPTED_LEN - -crypto_aead_chacha20poly1305_ietf_NPUBBYTES
-                   - crypto_aead_chacha20poly1305_ietf_ABYTES]);
+      uint8_t data[ENCRYPTED_LEN - crypto_aead_xchacha20poly1305_ietf_NPUBBYTES
+                   - crypto_aead_xchacha20poly1305_ietf_ABYTES]);
 
   DEMOS_PUBLIC
   int encrypt_chachapoly_symmetric(
       const unsigned int DATA_LEN, const uint8_t data[DATA_LEN],
-      const uint8_t key[crypto_kx_SESSIONKEYBYTES],
+      const uint8_t key[crypto_aead_xchacha20poly1305_ietf_KEYBYTES],
       const unsigned int ADDITIONAL_DATA_LEN,
       const uint8_t additional_data[ADDITIONAL_DATA_LEN],
-      uint8_t encrypted[crypto_aead_chacha20poly1305_ietf_NPUBBYTES + DATA_LEN
-                        + crypto_aead_chacha20poly1305_ietf_ABYTES]);
+      uint8_t encrypted[crypto_aead_xchacha20poly1305_ietf_NPUBBYTES + DATA_LEN
+                        + crypto_aead_xchacha20poly1305_ietf_ABYTES]);
 
   DEMOS_PUBLIC
   int decrypt_chachapoly_symmetric(
       const unsigned int ENCRYPTED_LEN,
       const uint8_t encrypted_data[ENCRYPTED_LEN],
-      const uint8_t key[crypto_kx_SESSIONKEYBYTES],
+      const uint8_t key[crypto_aead_xchacha20poly1305_ietf_KEYBYTES],
       const unsigned int ADDITIONAL_DATA_LEN,
       const uint8_t additional_data[ADDITIONAL_DATA_LEN],
-      uint8_t data[ENCRYPTED_LEN - crypto_aead_chacha20poly1305_ietf_NPUBBYTES
-                   - crypto_aead_chacha20poly1305_ietf_ABYTES]);
+      uint8_t data[ENCRYPTED_LEN - crypto_aead_xchacha20poly1305_ietf_NPUBBYTES
+                   - crypto_aead_xchacha20poly1305_ietf_ABYTES]);
 
   DEMOS_PUBLIC int generate_identities(
       const unsigned int IDENTITIES_LEN,

@@ -1,5 +1,4 @@
 #include "./argon2.c"
-#include "./calculate_nonce.c"
 #include "./ed25519.c"
 #include "./random_bytes.c"
 #include "./random_number_in_range.c"

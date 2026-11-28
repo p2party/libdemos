@@ -1,42 +1,37 @@
 #include "chacha20poly1305.h"
 
-/* Returns (nonce || encrypted_data || auth tag) */
+/**
+ * Writes nonce || ciphertext || tag to encrypted, which must hold
+ * DATA_LEN + 40 bytes and must not overlap data. The nonce is drawn from the
+ * system generator straight into encrypted; nothing is allocated.
+ *
+ * Returns 0 on success, -1 if DATA_LEN + 40 exceeds UINT_MAX and -2 if the
+ * AEAD call fails, in which case encrypted is wiped.
+ */
 int
 encrypt_chachapoly_symmetric(
-    const unsigned int DATA_LEN, const uint8_t data[DATA_LEN],
-    const uint8_t key[crypto_aead_chacha20poly1305_ietf_KEYBYTES],
-    const unsigned int ADDITIONAL_DATA_LEN,
-    const uint8_t additional_data[ADDITIONAL_DATA_LEN],
-    uint8_t encrypted[crypto_aead_chacha20poly1305_ietf_NPUBBYTES + DATA_LEN
-                      + crypto_aead_chacha20poly1305_ietf_ABYTES])
+    const unsigned int DATA_LEN, const uint8_t *data,
+    const uint8_t key[crypto_aead_xchacha20poly1305_ietf_KEYBYTES],
+    const unsigned int ADDITIONAL_DATA_LEN, const uint8_t *additional_data,
+    uint8_t *encrypted)
 {
-  unsigned long long CIPHERTEXT_LEN
-      = DATA_LEN + crypto_aead_chacha20poly1305_ietf_ABYTES;
-  uint8_t *ciphertext
-      = (uint8_t *)sodium_malloc(sizeof(uint8_t[CIPHERTEXT_LEN]));
-  if (ciphertext == NULL) return -1;
+  if (DATA_LEN > UINT_MAX - DEMOS_AEAD_OVERHEAD) return -1;
 
-  uint8_t *nonce = (uint8_t *)malloc(
-      sizeof(uint8_t[crypto_aead_chacha20poly1305_ietf_NPUBBYTES]));
-  if (nonce == NULL)
+  const size_t ENCRYPTED_LEN = (size_t)DATA_LEN + DEMOS_AEAD_OVERHEAD;
+  unsigned long long CIPHERTEXT_LEN = 0;
+
+  randombytes_buf(encrypted, DEMOS_AEAD_NONCE_BYTES);
+
+  const int encrypted_ok = crypto_aead_xchacha20poly1305_ietf_encrypt(
+      encrypted + DEMOS_AEAD_NONCE_BYTES, &CIPHERTEXT_LEN, data, DATA_LEN,
+      additional_data, ADDITIONAL_DATA_LEN, NULL, encrypted, key);
+  if (encrypted_ok != 0
+      || CIPHERTEXT_LEN != (unsigned long long)DATA_LEN + DEMOS_AEAD_TAG_BYTES)
   {
-    free(ciphertext);
+    sodium_memzero(encrypted, ENCRYPTED_LEN);
 
     return -2;
   }
-
-  calculate_nonce(nonce);
-
-  crypto_aead_chacha20poly1305_ietf_encrypt(
-      ciphertext, &CIPHERTEXT_LEN, data, DATA_LEN, additional_data,
-      ADDITIONAL_DATA_LEN, NULL, nonce, key);
-
-  memcpy(encrypted, nonce, crypto_aead_chacha20poly1305_ietf_NPUBBYTES);
-  free(nonce);
-
-  memcpy(encrypted + crypto_aead_chacha20poly1305_ietf_NPUBBYTES, ciphertext,
-         CIPHERTEXT_LEN);
-  sodium_free(ciphertext);
 
   return 0;
 }

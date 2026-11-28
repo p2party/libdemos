@@ -20,9 +20,6 @@ int argon2(const unsigned int MNEMONIC_LEN,
            const char mnemonic[MNEMONIC_LEN],
            const uint8_t salt[crypto_pwhash_argon2id_SALTBYTES]);
 
-void
-calculate_nonce(uint8_t nonce[crypto_aead_chacha20poly1305_ietf_NPUBBYTES]);
-
 int keypair(uint8_t public_key[crypto_sign_ed25519_PUBLICKEYBYTES],
             uint8_t secret_key[crypto_sign_ed25519_SECRETKEYBYTES]);
 
