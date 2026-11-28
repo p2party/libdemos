@@ -187,6 +187,73 @@ extern "C"
  * constant changing. */
 #define DEMOS_LEDGER_RULES_VERSION "libdemos ledger rules 1"
 
+  /* The network's policy, as pinned in its genesis. Masks hold
+   * DEMOS_LEDGER_SUITE_BIT and DEMOS_LEDGER_KIND_BIT bits. A valid policy
+   * enables only suites 1 to 4 (DEMOS_LEDGER_MOVE_SUITES) and kinds 1 to 9,
+   * names a known amount rule, and has a max_expiry_ms of 1 to
+   * DEMOS_LEDGER_MAX_EXPIRY_MS. */
+  typedef struct
+  {
+    uint8_t chain_id[DEMOS_LEDGER_CHAIN_ID_BYTES];
+    uint32_t spend_suites;   /* input suites and position return suites */
+    uint32_t receive_suites; /* unit output suites */
+    uint32_t kinds;
+    uint8_t amount_rule;
+    uint64_t max_expiry_ms;
+  } demos_ledger_policy;
+
+/* Authorizer kinds of a demos_ledger_auth. A TRANSFER takes one UNIT record
+ * per input, in input order. */
+#define DEMOS_LEDGER_AUTH_UNIT 1
+#define DEMOS_LEDGER_AUTH_POSITION 2
+#define DEMOS_LEDGER_AUTH_VALIDATOR 3
+
+  /* What the caller's state says about one authorizer: for a unit, its ID,
+   * amount, owner suite and owner commitment. public_key is for validator
+   * authorizers, whose keys are registered on chain; it is NULL with
+   * public_key_len 0 for a unit. */
+  typedef struct
+  {
+    uint8_t kind;
+    uint8_t id[DEMOS_LEDGER_HASH_BYTES];
+    uint64_t amount;
+    uint8_t suite;
+    uint8_t commitment[DEMOS_LEDGER_HASH_BYTES];
+    const uint8_t *public_key;
+    size_t public_key_len;
+  } demos_ledger_auth;
+
+  /* One output of an accepted move. For a unit, suite and commitment are the
+   * new owner's and target is all zero; for a position, suite and
+   * commitment are the return suite and commitment and target is the
+   * validator it bonds to. id is its output ID. */
+  typedef struct
+  {
+    uint8_t type;
+    uint8_t suite;
+    uint8_t commitment[DEMOS_LEDGER_HASH_BYTES];
+    uint8_t target[DEMOS_LEDGER_HASH_BYTES];
+    uint64_t amount;
+    uint8_t id[DEMOS_LEDGER_HASH_BYTES];
+  } demos_ledger_output;
+
+  /* What the state layer needs from an accepted move; nothing in it is
+   * secret. The whole structure is zeroed on every return, then filled only
+   * on success. */
+  typedef struct
+  {
+    uint8_t kind;
+    uint8_t move_id[DEMOS_LEDGER_HASH_BYTES];
+    uint8_t witness_hash[DEMOS_LEDGER_HASH_BYTES];
+    uint64_t expiry_ms;
+    uint64_t fee;
+    size_t body_len;
+    size_t n_inputs;
+    uint8_t input_ids[DEMOS_LEDGER_MAX_INPUTS][DEMOS_LEDGER_HASH_BYTES];
+    size_t n_outputs;
+    demos_ledger_output outputs[DEMOS_LEDGER_MAX_OUTPUTS];
+  } demos_ledger_result;
+
   /* Results of demos_ledger_check_move: 0 when the move is accepted,
    * otherwise one of these. Every code but DEMOS_LEDGER_E_PROVIDER rejects
    * the move; DEMOS_LEDGER_E_PROVIDER is a local fault (OpenSSL could not
@@ -234,6 +301,33 @@ extern "C"
     DEMOS_LEDGER_E_SIGNATURE = -35,
     DEMOS_LEDGER_E_PROVIDER = -36
   };
+
+  /* Checks one move at consensus time now_ms against the policy and the
+   * records of its authorizers (auths, n_auths of them; NULL when n_auths is
+   * 0). wire holds len bytes. On 0 the move is accepted and out describes
+   * it; otherwise out is all zero and the result says why. The checks run
+   * in this order, so a move with several faults reports the first:
+   *
+   *   arguments, policy; size; header (magic, version, kind known, kind
+   *   enabled, kind supported, chain ID, counts and extra_len in range, the
+   *   kind's count and extra rules); inputs, outputs, extra and witness
+   *   (truncation, suites known and allowed in a move, output types,
+   *   trailing bytes); spend and receive policy; amounts and the amount
+   *   rule; duplicate inputs and output commitments; expiry; records;
+   *   conservation; openings; signatures.
+   *
+   * A signature is checked only after every cheaper check has passed and
+   * the revealed key has been bound to its commitment. The function keeps
+   * no state, allocates nothing that outlives the call, does no I/O and
+   * leaves the thread's OpenSSL error queue as it found it, so several
+   * threads may call it at once. OpenSSL's own library state (its
+   * initialisation and its cache of fetched algorithms) is process-wide and
+   * thread-safe. */
+  DEMOS_LEDGER_PUBLIC int
+  demos_ledger_check_move(const demos_ledger_policy *p,
+                          const demos_ledger_auth *auths, size_t n_auths,
+                          const uint8_t *wire, size_t len, uint64_t now_ms,
+                          demos_ledger_result *out);
 
   /* The owner commitment v2 of a key: TH("p2party/ledger/v2/owner", chain ID
    * || u8 suite || SHA-512(nonce) || SHA-512(public key)). nonce_hash and

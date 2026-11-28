@@ -117,6 +117,13 @@ load_u64(const uint8_t in[8])
   return value;
 }
 
+static void
+store_u16(uint8_t out[2], const uint16_t value)
+{
+  out[0] = (uint8_t)(value >> 8);
+  out[1] = (uint8_t)value;
+}
+
 void
 demos_ledger_tagged_hash(const char *tag, const demos_ledger_part *parts,
                          const size_t n, uint8_t out[HASH])
@@ -295,4 +302,267 @@ demos_ledger_decode(const uint8_t *wire, const size_t len,
   if (res == 0) res = check_kind_shape(out);
   if (res == 0) res = decode_lists(&r, len, out);
   return res;
+}
+
+/* 0 if the policy is one a genesis could pin. */
+static int
+check_policy(const demos_ledger_policy *p)
+{
+  const uint32_t all_kinds
+      = DEMOS_LEDGER_KIND_BIT(DEMOS_LEDGER_KINDS) * 2u - 1u;
+
+  if ((p->spend_suites & ~(uint32_t)DEMOS_LEDGER_MOVE_SUITES) != 0
+      || (p->receive_suites & ~(uint32_t)DEMOS_LEDGER_MOVE_SUITES) != 0
+      || (p->kinds & ~all_kinds) != 0
+      || p->amount_rule > DEMOS_LEDGER_AMOUNT_ONE || p->max_expiry_ms == 0
+      || p->max_expiry_ms > DEMOS_LEDGER_MAX_EXPIRY_MS)
+    return DEMOS_LEDGER_E_POLICY;
+  return 0;
+}
+
+static int
+suite_allowed(const uint32_t mask, const uint8_t suite)
+{
+  return (mask & DEMOS_LEDGER_SUITE_BIT(suite)) != 0;
+}
+
+static int
+amount_allowed(const uint8_t rule, const uint64_t amount)
+{
+  if (rule == DEMOS_LEDGER_AMOUNT_POWER_OF_TWO)
+    return (amount & (amount - 1)) == 0;
+  if (rule == DEMOS_LEDGER_AMOUNT_ONE) return amount == 1;
+  return 1;
+}
+
+/* An exact sum of at most 17 amounts below 2^64: no wrap-around. */
+struct sum
+{
+  uint64_t high;
+  uint64_t low;
+};
+
+static void
+add_amount(struct sum *s, const uint64_t amount)
+{
+  s->low += amount;
+  s->high += s->low < amount;
+}
+
+/* The policy's suites, the amounts and the amount rule, and duplicates. */
+static int
+check_contents(const demos_ledger_policy *p, const demos_ledger_decoded *d)
+{
+  for (size_t i = 0; i < d->n_inputs; i++)
+    if (!suite_allowed(p->spend_suites, d->inputs[i].suite))
+      return DEMOS_LEDGER_E_SPEND_SUITE_DISABLED;
+  for (size_t o = 0; o < d->n_outputs; o++)
+  {
+    const demos_ledger_decoded_output *out = &d->outputs[o];
+
+    if (out->type == DEMOS_LEDGER_OUTPUT_POSITION
+        && !suite_allowed(p->spend_suites, out->suite))
+      return DEMOS_LEDGER_E_SPEND_SUITE_DISABLED;
+    if (out->type == DEMOS_LEDGER_OUTPUT_UNIT
+        && !suite_allowed(p->receive_suites, out->suite))
+      return DEMOS_LEDGER_E_RECEIVE_SUITE_DISABLED;
+  }
+
+  for (size_t o = 0; o < d->n_outputs; o++)
+  {
+    const uint64_t amount = d->outputs[o].amount;
+
+    if (amount < 1 || amount > DEMOS_LEDGER_MAX_AMOUNT)
+      return DEMOS_LEDGER_E_AMOUNT;
+    if (!amount_allowed(p->amount_rule, amount))
+      return DEMOS_LEDGER_E_AMOUNT_RULE;
+  }
+
+  for (size_t i = 0; i < d->n_inputs; i++)
+    for (size_t j = 0; j < i; j++)
+      if (memcmp(d->inputs[i].unit_id, d->inputs[j].unit_id, HASH) == 0)
+        return DEMOS_LEDGER_E_DUPLICATE_INPUT;
+  for (size_t o = 0; o < d->n_outputs; o++)
+    for (size_t j = 0; j < o; j++)
+      if (memcmp(d->outputs[o].commitment, d->outputs[j].commitment, HASH) == 0)
+        return DEMOS_LEDGER_E_DUPLICATE_OUTPUT;
+  return 0;
+}
+
+static int
+check_expiry(const demos_ledger_policy *p, const uint64_t expiry_ms,
+             const uint64_t now_ms)
+{
+  if (expiry_ms == 0) return DEMOS_LEDGER_E_EXPIRY_ZERO;
+  if (expiry_ms < now_ms) return DEMOS_LEDGER_E_EXPIRED;
+  /* expiry_ms >= now_ms, so the difference cannot wrap. */
+  if (expiry_ms - now_ms > p->max_expiry_ms)
+    return DEMOS_LEDGER_E_EXPIRY_TOO_FAR;
+  return 0;
+}
+
+/* One unit record per input, for that unit and suite, then conservation. */
+static int
+check_records(const demos_ledger_decoded *d, const demos_ledger_auth *auths,
+              const size_t n_auths)
+{
+  if (n_auths != d->n_inputs) return DEMOS_LEDGER_E_AUTH_COUNT;
+
+  struct sum in = { 0, 0 }, out = { 0, 0 };
+  for (size_t i = 0; i < d->n_inputs; i++)
+  {
+    const demos_ledger_auth *auth = &auths[i];
+
+    if (auth->kind != DEMOS_LEDGER_AUTH_UNIT
+        || memcmp(auth->id, d->inputs[i].unit_id, HASH) != 0
+        || auth->suite != d->inputs[i].suite || auth->public_key != NULL
+        || auth->public_key_len != 0)
+      return DEMOS_LEDGER_E_AUTH_MISMATCH;
+    if (auth->amount < 1 || auth->amount > DEMOS_LEDGER_MAX_AMOUNT)
+      return DEMOS_LEDGER_E_AUTH_AMOUNT;
+    add_amount(&in, auth->amount);
+  }
+
+  for (size_t o = 0; o < d->n_outputs; o++)
+    add_amount(&out, d->outputs[o].amount);
+  add_amount(&out, d->fee);
+  if (in.high != out.high || in.low != out.low)
+    return DEMOS_LEDGER_E_CONSERVATION;
+  return 0;
+}
+
+/* Each revealed nonce hash and public key must open the commitment of the
+ * unit it spends, under this chain. */
+static int
+check_openings(const demos_ledger_decoded *d, const demos_ledger_auth *auths)
+{
+  for (size_t i = 0; i < d->n_inputs; i++)
+  {
+    const demos_ledger_decoded_input *in = &d->inputs[i];
+    uint8_t pk_hash[HASH], commitment[HASH];
+
+    crypto_hash_sha512(pk_hash, in->public_key, in->public_key_len);
+    if (demos_ledger_owner_v2(d->chain_id, in->suite, in->nonce_hash, pk_hash,
+                              commitment)
+            != 0
+        || memcmp(commitment, auths[i].commitment, HASH) != 0)
+      return DEMOS_LEDGER_E_OPENING;
+  }
+  return 0;
+}
+
+/* Verifies one signature over a 64-byte statement in the pure mode of FIPS
+ * 204 or 205 with the move context string. OpenSSL's answer 0 is a
+ * rejection; anything else that is not 1 is a local fault. The thread's
+ * error queue is left as it was. */
+static int
+verify_signature(const demos_ledger_decoded_input *in,
+                 const uint8_t statement[HASH])
+{
+  const char *algorithm = demos_ledger_suite(in->suite)->algorithm;
+  int res = DEMOS_LEDGER_E_PROVIDER;
+
+  ERR_set_mark();
+  EVP_PKEY *key = EVP_PKEY_new_raw_public_key_ex(
+      NULL, algorithm, NULL, in->public_key, in->public_key_len);
+  EVP_PKEY_CTX *ctx = key ? EVP_PKEY_CTX_new_from_pkey(NULL, key, NULL) : NULL;
+  EVP_SIGNATURE *signature
+      = ctx ? EVP_SIGNATURE_fetch(NULL, algorithm, NULL) : NULL;
+  OSSL_PARAM params[2] = { OSSL_PARAM_construct_octet_string(
+                               OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
+                               (void *)(uintptr_t)DEMOS_LEDGER_CONTEXT_MOVE,
+                               sizeof DEMOS_LEDGER_CONTEXT_MOVE - 1),
+                           OSSL_PARAM_construct_end() };
+
+  if (signature != NULL
+      && EVP_PKEY_verify_message_init(ctx, signature, params) == 1)
+  {
+    const int verified = EVP_PKEY_verify(ctx, in->signature, in->signature_len,
+                                         statement, HASH);
+    if (verified == 1) res = 0;
+    else if (verified == 0)
+      res = DEMOS_LEDGER_E_SIGNATURE;
+  }
+
+  EVP_SIGNATURE_free(signature);
+  EVP_PKEY_CTX_free(ctx);
+  EVP_PKEY_free(key);
+  ERR_pop_to_mark();
+  return res;
+}
+
+int
+demos_ledger_check_move(const demos_ledger_policy *p,
+                        const demos_ledger_auth *auths, const size_t n_auths,
+                        const uint8_t *wire, const size_t len,
+                        const uint64_t now_ms, demos_ledger_result *out)
+{
+  if (out == NULL) return DEMOS_LEDGER_E_ARGUMENT;
+  memset(out, 0, sizeof *out);
+  if (p == NULL || wire == NULL || (auths == NULL && n_auths != 0))
+    return DEMOS_LEDGER_E_ARGUMENT;
+
+  int res = check_policy(p);
+  if (res != 0) return res;
+  if (len > DEMOS_LEDGER_MAX_WIRE_BYTES) return DEMOS_LEDGER_E_SIZE;
+
+  demos_ledger_decoded d;
+  struct reader r = { wire, len };
+  memset(&d, 0, sizeof d);
+  if ((res = decode_header(&r, &d)) != 0) return res;
+  if ((p->kinds & DEMOS_LEDGER_KIND_BIT(d.kind)) == 0)
+    return DEMOS_LEDGER_E_KIND_DISABLED;
+  if (!kinds[d.kind - 1].checked) return DEMOS_LEDGER_E_KIND_UNSUPPORTED;
+  if (memcmp(d.chain_id, p->chain_id, DEMOS_LEDGER_CHAIN_ID_BYTES) != 0)
+    return DEMOS_LEDGER_E_CHAIN;
+  if ((res = check_kind_shape(&d)) != 0
+      || (res = decode_lists(&r, len, &d)) != 0
+      || (res = check_contents(p, &d)) != 0
+      || (res = check_expiry(p, d.expiry_ms, now_ms)) != 0
+      || (res = check_records(&d, auths, n_auths)) != 0
+      || (res = check_openings(&d, auths)) != 0)
+    return res;
+
+  uint8_t move_id[HASH];
+  const demos_ledger_part body = { wire, d.body_len };
+  demos_ledger_tagged_hash(DEMOS_LEDGER_TAG_MOVE_ID, &body, 1, move_id);
+
+  for (size_t i = 0; i < d.n_inputs; i++)
+  {
+    uint8_t statement[HASH];
+
+    demos_ledger_statement(d.chain_id, d.inputs[i].suite, auths[i].commitment,
+                           d.inputs[i].unit_id, move_id, d.expiry_ms,
+                           statement);
+    if ((res = verify_signature(&d.inputs[i], statement)) != 0) return res;
+  }
+
+  out->kind = d.kind;
+  memcpy(out->move_id, move_id, HASH);
+  const demos_ledger_part witness = { d.witness, d.witness_len };
+  demos_ledger_tagged_hash(DEMOS_LEDGER_TAG_WITNESS, &witness, 1,
+                           out->witness_hash);
+  out->expiry_ms = d.expiry_ms;
+  out->fee = d.fee;
+  out->body_len = d.body_len;
+  out->n_inputs = d.n_inputs;
+  for (size_t i = 0; i < d.n_inputs; i++)
+    memcpy(out->input_ids[i], d.inputs[i].unit_id, HASH);
+  out->n_outputs = d.n_outputs;
+  for (size_t o = 0; o < d.n_outputs; o++)
+  {
+    demos_ledger_output *output = &out->outputs[o];
+    uint8_t index[2];
+
+    output->type = d.outputs[o].type;
+    output->suite = d.outputs[o].suite;
+    memcpy(output->commitment, d.outputs[o].commitment, HASH);
+    if (d.outputs[o].target != NULL)
+      memcpy(output->target, d.outputs[o].target, HASH);
+    output->amount = d.outputs[o].amount;
+    store_u16(index, (uint16_t)o);
+    const demos_ledger_part parts[2] = { { move_id, HASH }, { index, 2 } };
+    demos_ledger_tagged_hash(DEMOS_LEDGER_TAG_OUTPUT_ID, parts, 2, output->id);
+  }
+  return 0;
 }
