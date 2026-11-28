@@ -10,6 +10,17 @@
 find_package(OpenSSL 3.5 REQUIRED COMPONENTS Crypto)
 message(STATUS "Ledger verifier: OpenSSL ${OPENSSL_VERSION}")
 
+# The rules digest covers the vectors file (demos_ledger_rules_digest), so
+# its SHA-512 is compiled in, and a changed file reconfigures.
+set(DEMOS_LEDGER_VECTORS ${CMAKE_CURRENT_SOURCE_DIR}/vectors/v2.json)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${DEMOS_LEDGER_VECTORS})
+file(SHA512 ${DEMOS_LEDGER_VECTORS} DEMOS_LEDGER_VECTORS_SHA512)
+string(REGEX REPLACE "([0-9a-f][0-9a-f])" "0x\\1, " DEMOS_LEDGER_VECTORS_BYTES
+       ${DEMOS_LEDGER_VECTORS_SHA512})
+file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ledger_vectors_sha512.h
+     CONTENT "/* SHA-512 of ledger/vectors/v2.json, written by CMake. */\n#define DEMOS_LEDGER_VECTORS_SHA512 @DEMOS_LEDGER_VECTORS_BYTES@\n"
+     @ONLY)
+
 set(DEMOS_LEDGER_SODIUM_SOURCES ${DEMOS_SODIUM_SOURCES})
 list(TRANSFORM DEMOS_LEDGER_SODIUM_SOURCES PREPEND ${PROJECT_SOURCE_DIR}/)
 if(DEMOS_HAVE_WUNSEQUENCED_VOLATILE)
@@ -26,7 +37,8 @@ function(demos_ledger_library target type)
   add_library(${target} ${type} move.c ${DEMOS_LEDGER_SODIUM_SOURCES})
   set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON
                         POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
-  target_include_directories(${target} PUBLIC ${PROJECT_SOURCE_DIR}/include)
+  target_include_directories(${target} PUBLIC ${PROJECT_SOURCE_DIR}/include
+                             PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
   target_compile_definitions(${target} PRIVATE ${DEMOS_SODIUM_DEFINITIONS} SODIUM_STATIC
       $<$<BOOL:${SODIUM_MINIMAL}>:MINIMAL>
       $<$<BOOL:${SODIUM_MINIMAL}>:SODIUM_LIBRARY_MINIMAL>
@@ -55,3 +67,58 @@ endif()
 demos_ledger_library(demos_ledger_static STATIC)
 target_compile_definitions(demos_ledger_static PUBLIC DEMOS_LEDGER_STATIC)
 target_compile_options(demos_ledger_static PRIVATE ${DEMOS_FORTIFY_OPTIONS})
+
+# demos-ledger --rules prints the rules digest.
+add_executable(demos-ledger cli.c)
+target_link_libraries(demos-ledger PRIVATE demos_ledger)
+set_target_properties(demos-ledger PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+target_compile_options(demos-ledger PRIVATE ${DEMOS_WARNING_FLAGS} ${DEMOS_FORTIFY_OPTIONS})
+
+if(BUILD_TESTING)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  if(DEMOS_SANITIZE)
+    set(DEMOS_SANITIZER_ENVIRONMENT
+        "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1"
+        "UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1")
+  endif()
+
+  # The test signer: tests, the vector generator and the fuzz harness only.
+  add_library(demos_ledger_signer STATIC signer.c test/fixtures.c)
+  target_link_libraries(demos_ledger_signer PUBLIC demos_ledger_static OpenSSL::Crypto)
+
+  add_executable(ledger_vectors_generate vectors/generate.c)
+  target_link_libraries(ledger_vectors_generate PRIVATE demos_ledger_signer)
+  add_executable(ledger_vectors_test test/vectors_test.c)
+  target_link_libraries(ledger_vectors_test PRIVATE demos_ledger_static)
+
+  set(DEMOS_LEDGER_TEST_TARGETS demos_ledger_signer ledger_vectors_generate ledger_vectors_test)
+  foreach(test_target IN LISTS DEMOS_LEDGER_TEST_TARGETS)
+    set_target_properties(${test_target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_compile_options(${test_target} PRIVATE ${DEMOS_WARNING_FLAGS} ${DEMOS_FORTIFY_OPTIONS})
+  endforeach()
+
+  # The committed vectors are exactly what the signer and the verifier make
+  # now; every vector gives its expected result; an independent Python model
+  # agrees with the vectors' bytes, identifiers and commitments.
+  add_test(NAME ledger_vectors_reproduce
+           COMMAND ledger_vectors_generate --check ${DEMOS_LEDGER_VECTORS})
+  add_test(NAME ledger_vectors COMMAND ledger_vectors_test ${DEMOS_LEDGER_VECTORS})
+  # With no signature algorithm available, every move that reaches the
+  # signatures is a local fault, never a rejection or an acceptance.
+  add_test(NAME ledger_vectors_provider_fault
+           COMMAND ledger_vectors_test ${DEMOS_LEDGER_VECTORS} --provider-fault)
+  add_test(NAME ledger_vectors_model
+           COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/vectors/model.py
+                   ${DEMOS_LEDGER_VECTORS})
+  add_test(NAME ledger_cli_rules COMMAND demos-ledger --rules)
+  set_tests_properties(ledger_cli_rules PROPERTIES PASS_REGULAR_EXPRESSION "^[0-9a-f]+\n$")
+  set(DEMOS_LEDGER_TESTS ledger_vectors_reproduce ledger_vectors ledger_vectors_provider_fault
+      ledger_vectors_model ledger_cli_rules)
+
+  set_tests_properties(${DEMOS_LEDGER_TESTS} PROPERTIES LABELS ledger)
+  if(DEMOS_SANITIZE)
+    set_tests_properties(${DEMOS_LEDGER_TESTS} PROPERTIES ENVIRONMENT "${DEMOS_SANITIZER_ENVIRONMENT}")
+  endif()
+  set_property(TEST ledger_vectors_provider_fault APPEND PROPERTY ENVIRONMENT
+               "OPENSSL_CONF=${CMAKE_CURRENT_SOURCE_DIR}/test/null-provider.cnf")
+endif()

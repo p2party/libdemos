@@ -24,6 +24,10 @@
 
 #include "../src/proof_statement.c"
 
+/* The SHA-512 of ledger/vectors/v2.json, written by CMake at configure time
+ * (DEMOS_LEDGER_VECTORS_SHA512). */
+#include "ledger_vectors_sha512.h"
+
 #define HASH DEMOS_LEDGER_HASH_BYTES
 
 /* The statement is the core library's: its version, domain and action. */
@@ -564,5 +568,132 @@ demos_ledger_check_move(const demos_ledger_policy *p,
     const demos_ledger_part parts[2] = { { move_id, HASH }, { index, 2 } };
     demos_ledger_tagged_hash(DEMOS_LEDGER_TAG_OUTPUT_ID, parts, 2, output->id);
   }
+  return 0;
+}
+
+/* The rules digest's encoding (include/demos_ledger.h), built in place. */
+struct encoding
+{
+  uint8_t bytes[1024];
+  size_t len;
+  int full;
+};
+
+static void
+put(struct encoding *e, const void *data, const size_t n)
+{
+  if (n > sizeof e->bytes - e->len)
+  {
+    e->full = 1;
+    return;
+  }
+  memcpy(&e->bytes[e->len], data, n);
+  e->len += n;
+}
+
+static void
+put_u8(struct encoding *e, const uint8_t value)
+{
+  put(e, &value, 1);
+}
+
+static void
+put_u16(struct encoding *e, const uint16_t value)
+{
+  uint8_t bytes[2];
+  store_u16(bytes, value);
+  put(e, bytes, 2);
+}
+
+static void
+put_u32(struct encoding *e, const uint32_t value)
+{
+  const uint8_t bytes[4] = { (uint8_t)(value >> 24), (uint8_t)(value >> 16),
+                             (uint8_t)(value >> 8), (uint8_t)value };
+  put(e, bytes, 4);
+}
+
+static void
+put_u64(struct encoding *e, const uint64_t value)
+{
+  uint8_t bytes[8];
+  demos_store_u64_be(bytes, value);
+  put(e, bytes, 8);
+}
+
+static void
+put_string(struct encoding *e, const char *text)
+{
+  const size_t n = strlen(text);
+  put_u8(e, (uint8_t)n);
+  put(e, text, n);
+}
+
+int
+demos_ledger_rules_digest(uint8_t out[HASH])
+{
+  static const char *const tags[5]
+      = { DEMOS_LEDGER_TAG_MOVE_ID, DEMOS_LEDGER_TAG_WITNESS,
+          DEMOS_LEDGER_TAG_OUTPUT_ID, DEMOS_LEDGER_TAG_OWNER, DEMOS_PROOF_TAG };
+  static const uint8_t vectors[HASH] = { DEMOS_LEDGER_VECTORS_SHA512 };
+  struct encoding e;
+
+  if (out == NULL) return DEMOS_LEDGER_E_ARGUMENT;
+
+  e.len = 0;
+  e.full = 0;
+  put_string(&e, DEMOS_LEDGER_RULES_VERSION);
+  put_u8(&e, DEMOS_LEDGER_MAGIC_0);
+  put_u8(&e, DEMOS_LEDGER_MAGIC_1);
+  put_u8(&e, DEMOS_LEDGER_FORMAT_VERSION);
+  put_u8(&e, 5);
+  for (size_t i = 0; i < 5; i++)
+    put_string(&e, tags[i]);
+  put_u8(&e, DEMOS_LEDGER_STATEMENT_VERSION);
+  put_u64(&e, DEMOS_LEDGER_STATEMENT_IDENTITIES);
+  put_u8(&e, 1);
+  put_string(&e, DEMOS_LEDGER_CONTEXT_MOVE);
+  put_u8(&e, DEMOS_LEDGER_SUITES);
+  for (uint8_t s = 1; s <= DEMOS_LEDGER_SUITES; s++)
+  {
+    const demos_ledger_suite_info *info = demos_ledger_suite(s);
+    put_u8(&e, s);
+    put_string(&e, info->algorithm);
+    put_u16(&e, info->public_key_bytes);
+    put_u16(&e, info->signature_bytes);
+    put_u8(&e, info->in_moves);
+  }
+  put_u8(&e, DEMOS_LEDGER_KINDS);
+  for (uint8_t k = 1; k <= DEMOS_LEDGER_KINDS; k++)
+  {
+    const kind_rule *rule = &kinds[k - 1];
+    put_u8(&e, k);
+    put_u8(&e, rule->checked);
+    put_u8(&e, rule->min_inputs);
+    put_u8(&e, rule->max_inputs);
+    put_u8(&e, rule->min_outputs);
+    put_u8(&e, rule->max_outputs);
+    put_u16(&e, rule->max_extra);
+  }
+  put_u16(&e, DEMOS_LEDGER_HEADER_BYTES);
+  put_u16(&e, DEMOS_LEDGER_INPUT_FIXED_BYTES);
+  put_u16(&e, DEMOS_LEDGER_UNIT_OUTPUT_BYTES);
+  put_u16(&e, DEMOS_LEDGER_POSITION_OUTPUT_BYTES);
+  put_u8(&e, DEMOS_LEDGER_MAX_INPUTS);
+  put_u8(&e, DEMOS_LEDGER_MAX_OUTPUTS);
+  put_u16(&e, DEMOS_LEDGER_MAX_EXTRA_BYTES);
+  put_u32(&e, DEMOS_LEDGER_MAX_WIRE_BYTES);
+  put_u64(&e, DEMOS_LEDGER_MAX_AMOUNT);
+  put_u64(&e, DEMOS_LEDGER_MAX_EXPIRY_MS);
+  put_u8(&e, 3);
+  put_u8(&e, DEMOS_LEDGER_AMOUNT_ANY);
+  put_u8(&e, DEMOS_LEDGER_AMOUNT_POWER_OF_TWO);
+  put_u8(&e, DEMOS_LEDGER_AMOUNT_ONE);
+  put(&e, vectors, HASH);
+  /* The constants above fit with room to spare; this cannot happen. */
+  if (e.full) return DEMOS_LEDGER_E_SIZE;
+
+  const demos_ledger_part encoding = { e.bytes, e.len };
+  demos_ledger_tagged_hash(DEMOS_LEDGER_TAG_RULES, &encoding, 1, out);
   return 0;
 }

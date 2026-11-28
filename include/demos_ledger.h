@@ -341,6 +341,35 @@ extern "C"
                         const uint8_t pk_hash[DEMOS_LEDGER_HASH_BYTES],
                         uint8_t out[DEMOS_LEDGER_HASH_BYTES]);
 
+  /* The rules digest: one value that two builds share exactly when they
+   * check moves by the same rules. It is TH("p2party/native/v2/rules", r)
+   * over this encoding r of the constants above, the suite and kind tables
+   * and the known-answer vectors, with strings as u8 length || ASCII:
+   *
+   *   DEMOS_LEDGER_RULES_VERSION
+   *   magic 0 || magic 1 || format version                    (3 x u8)
+   *   u8 5 || the five tags: move-id, witness, output-id, owner, and the
+   *     statement tag
+   *   statement version (u8) || statement identities (u64)
+   *   u8 1 || the move context string
+   *   u8 5 || for suites 1 to 5: u8 id || OpenSSL algorithm name ||
+   *     u16 public key bytes || u16 signature bytes || u8 1 if a move may
+   *     use it, else 0
+   *   u8 9 || for kinds 1 to 9: u8 kind || u8 1 if this verifier checks it,
+   *     else 0 || u8 minimum and u8 maximum n_in || u8 minimum and u8
+   *     maximum n_out || u16 maximum extra_len (zeros for a kind not
+   *     checked)
+   *   u16 header bytes || u16 input fixed bytes || u16 unit output bytes ||
+   *     u16 position output bytes || u8 max inputs || u8 max outputs ||
+   *     u16 max extra bytes || u32 max wire bytes || u64 max amount ||
+   *     u64 max expiry ms
+   *   u8 3 || the amount rules 0, 1, 2
+   *   SHA-512 of ledger/vectors/v2.json (64 bytes)
+   *
+   * Writes 64 bytes. Returns 0, or DEMOS_LEDGER_E_ARGUMENT if out is NULL. */
+  DEMOS_LEDGER_PUBLIC int
+  demos_ledger_rules_digest(uint8_t out[DEMOS_LEDGER_HASH_BYTES]);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,0 +1,14 @@
+# An OpenSSL configuration that activates only the null provider, so no
+# signature algorithm can be fetched: the ledger_vectors_provider_fault test
+# runs the vectors under it and expects a local fault, never a rejection,
+# wherever a signature would be checked.
+openssl_conf = init
+
+[init]
+providers = providers
+
+[providers]
+null = null_section
+
+[null_section]
+activate = 1

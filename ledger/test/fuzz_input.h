@@ -1,0 +1,116 @@
+#ifndef DEMOS_LEDGER_FUZZ_INPUT_H
+#define DEMOS_LEDGER_FUZZ_INPUT_H
+
+/* One input of the move fuzz harness: everything demos_ledger_check_move
+ * takes, in the shape of the native worker's CHECK_MOVE request (without
+ * its public keys and wire length):
+ *
+ *   chain ID 32 || spend suites u32 || receive suites u32 || kinds u32 ||
+ *   amount rule u8 || max_expiry_ms u64 || now_ms u64 || n_auths u8 ||
+ *   n_auths * (kind u8 || id 64 || amount u64 || suite u8 || commitment 64)
+ *   || wire (the rest)
+ */
+
+#include <string.h>
+
+#include "../../include/demos_ledger.h"
+
+#define FUZZ_INPUT_FIXED                                                       \
+  (DEMOS_LEDGER_CHAIN_ID_BYTES + 4 + 4 + 4 + 1 + 8 + 8 + 1)
+#define FUZZ_INPUT_AUTH                                                        \
+  (1 + DEMOS_LEDGER_HASH_BYTES + 8 + 1 + DEMOS_LEDGER_HASH_BYTES)
+#define FUZZ_INPUT_MAX_AUTHS 16
+
+struct fuzz_input
+{
+  demos_ledger_policy policy;
+  uint64_t now_ms;
+  size_t n_auths;
+  demos_ledger_auth auths[FUZZ_INPUT_MAX_AUTHS];
+  const uint8_t *wire;
+  size_t wire_len;
+};
+
+static inline uint64_t
+fuzz_load(const uint8_t *in, const size_t n)
+{
+  uint64_t value = 0;
+  for (size_t i = 0; i < n; i++)
+    value = (value << 8) | in[i];
+  return value;
+}
+
+static inline void
+fuzz_store(uint8_t *out, const size_t n, uint64_t value)
+{
+  for (size_t i = n; i-- > 0;)
+  {
+    out[i] = (uint8_t)value;
+    value >>= 8;
+  }
+}
+
+/* 1 if data holds a whole input. */
+static inline int
+fuzz_input_read(const uint8_t *data, const size_t size, struct fuzz_input *in)
+{
+  memset(in, 0, sizeof *in);
+  if (size < FUZZ_INPUT_FIXED) return 0;
+  memcpy(in->policy.chain_id, data, DEMOS_LEDGER_CHAIN_ID_BYTES);
+  size_t at = DEMOS_LEDGER_CHAIN_ID_BYTES;
+  in->policy.spend_suites = (uint32_t)fuzz_load(&data[at], 4);
+  in->policy.receive_suites = (uint32_t)fuzz_load(&data[at + 4], 4);
+  in->policy.kinds = (uint32_t)fuzz_load(&data[at + 8], 4);
+  in->policy.amount_rule = data[at + 12];
+  in->policy.max_expiry_ms = fuzz_load(&data[at + 13], 8);
+  in->now_ms = fuzz_load(&data[at + 21], 8);
+  in->n_auths = data[at + 29];
+  at = FUZZ_INPUT_FIXED;
+  if (in->n_auths > FUZZ_INPUT_MAX_AUTHS
+      || in->n_auths > (size - at) / FUZZ_INPUT_AUTH)
+    return 0;
+  for (size_t i = 0; i < in->n_auths; i++, at += FUZZ_INPUT_AUTH)
+  {
+    demos_ledger_auth *a = &in->auths[i];
+    a->kind = data[at];
+    memcpy(a->id, &data[at + 1], DEMOS_LEDGER_HASH_BYTES);
+    a->amount = fuzz_load(&data[at + 1 + DEMOS_LEDGER_HASH_BYTES], 8);
+    a->suite = data[at + 9 + DEMOS_LEDGER_HASH_BYTES];
+    memcpy(a->commitment, &data[at + 10 + DEMOS_LEDGER_HASH_BYTES],
+           DEMOS_LEDGER_HASH_BYTES);
+  }
+  in->wire = &data[at];
+  in->wire_len = size - at;
+  return 1;
+}
+
+/* Writes an input to out (at least FUZZ_INPUT_FIXED + n_auths *
+ * FUZZ_INPUT_AUTH + wire_len bytes) and returns its length. */
+static inline size_t
+fuzz_input_write(const struct fuzz_input *in, uint8_t *out)
+{
+  memcpy(out, in->policy.chain_id, DEMOS_LEDGER_CHAIN_ID_BYTES);
+  size_t at = DEMOS_LEDGER_CHAIN_ID_BYTES;
+  fuzz_store(&out[at], 4, in->policy.spend_suites);
+  fuzz_store(&out[at + 4], 4, in->policy.receive_suites);
+  fuzz_store(&out[at + 8], 4, in->policy.kinds);
+  out[at + 12] = in->policy.amount_rule;
+  fuzz_store(&out[at + 13], 8, in->policy.max_expiry_ms);
+  fuzz_store(&out[at + 21], 8, in->now_ms);
+  out[at + 29] = (uint8_t)in->n_auths;
+  at = FUZZ_INPUT_FIXED;
+  for (size_t i = 0; i < in->n_auths; i++, at += FUZZ_INPUT_AUTH)
+  {
+    const demos_ledger_auth *a = &in->auths[i];
+    out[at] = a->kind;
+    memcpy(&out[at + 1], a->id, DEMOS_LEDGER_HASH_BYTES);
+    fuzz_store(&out[at + 1 + DEMOS_LEDGER_HASH_BYTES], 8, a->amount);
+    out[at + 9 + DEMOS_LEDGER_HASH_BYTES] = a->suite;
+    memcpy(&out[at + 10 + DEMOS_LEDGER_HASH_BYTES], a->commitment,
+           DEMOS_LEDGER_HASH_BYTES);
+  }
+  memcpy(&out[at], in->wire, in->wire_len);
+  return at + in->wire_len;
+}
+
+#endif
