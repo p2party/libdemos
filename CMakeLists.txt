@@ -21,6 +21,16 @@ add_custom_target(
     ${ALL_SOURCE_FILES}
 )
 
+option(DEMOS_SANITIZE "Build the libraries and tests with AddressSanitizer and UndefinedBehaviorSanitizer" OFF)
+if(DEMOS_SANITIZE)
+  # Every target, including the vendored libsodium sources, is instrumented.
+  # Any report aborts the process, so a finding fails the test that hit it.
+  add_compile_options(-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
+enable_testing()
+
 option(SODIUM_DISABLE_TESTS "Disable tests" ON)
 option(SODIUM_DISABLE_WEAK_FUNCTIONS, "Disable weak functions" ON)
 option(SODIUM_MINIMAL "Only compile the minimum set of functions required for the high-level API" ON)
@@ -234,15 +244,7 @@ target_compile_options(
     -Og
     -gdwarf-4
 )
-target_compile_options(
-    demos_static_test
-    PUBLIC
-    -fPIC
-    -ggdb
-    -g3
-    -Og
-    -gdwarf-4
-)
+target_compile_options(demos_static_test PUBLIC -fPIC)
 
 target_compile_definitions(${PROJECT_NAME}
     PUBLIC
