@@ -25,7 +25,7 @@ This release fixes the defects that a security audit found in the voting library
 - Encryption silently reused a stale nonce when an internal allocation failed, and ignored AEAD failures.
 - The asymmetric decryption leaked memory on every call and checked the wrong pointer after an allocation.
 - `random_number_in_range` had undefined behaviour for empty, reversed and large ranges.
-- Zero-length inputs no longer hit undefined behaviour, `get_merkle_root` of no leaves no longer reads past an empty allocation, and short ciphertexts are rejected before they are read. A rejected 40-byte ciphertext with a NULL output no longer reaches `explicit_bzero(NULL, 0)`, which glibc declares undefined: a wipe of zero bytes now touches no pointer.
+- Zero-length inputs no longer hit undefined behaviour, `get_merkle_root` of no leaves no longer reads past an empty allocation, and short ciphertexts are rejected before they are read. A rejected 40-byte ciphertext with a NULL output no longer reaches `explicit_bzero(NULL, 0)`, undefined behaviour because glibc declares that pointer non-null: a wipe of zero bytes now touches no pointer.
 - Every function that needs libsodium initialises it, and keys, chain keys, polynomials, shares and hash states are wiped on every return path.
 - Size calculations that could overflow 32 bits are checked before any byte is read.
 - The CodeQL workflow builds the project and uploads the Flawfinder results.
