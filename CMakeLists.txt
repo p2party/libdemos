@@ -98,6 +98,29 @@ add_library(demos_static_test STATIC src/demos.c ${DEMOS_SODIUM_SOURCES})
 target_compile_definitions(demos_static_test PRIVATE DEMOS_TESTING)
 set(DEMOS_LIBRARIES demos demos_static demos_static_test)
 
+option(DEMOS_FUZZ "Build the libFuzzer harnesses in fuzz/ (needs Clang with libFuzzer)" OFF)
+if(DEMOS_FUZZ)
+  include(CheckCSourceCompiles)
+  set(CMAKE_REQUIRED_FLAGS -fsanitize=fuzzer)
+  set(CMAKE_REQUIRED_LINK_OPTIONS -fsanitize=fuzzer)
+  check_c_source_compiles("
+#include <stddef.h>
+#include <stdint.h>
+int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
+{ (void) data; (void) size; return 0; }" DEMOS_HAVE_LIBFUZZER)
+  unset(CMAKE_REQUIRED_FLAGS)
+  unset(CMAKE_REQUIRED_LINK_OPTIONS)
+  if(NOT DEMOS_HAVE_LIBFUZZER)
+    message(FATAL_ERROR "DEMOS_FUZZ needs a compiler with libFuzzer, such as Clang")
+  endif()
+  # The library itself carries the coverage and sanitizer instrumentation.
+  add_library(demos_fuzz STATIC src/demos.c ${DEMOS_SODIUM_SOURCES})
+  target_compile_options(demos_fuzz PRIVATE -fsanitize=fuzzer-no-link,address,undefined
+                         -fno-sanitize-recover=all -fno-omit-frame-pointer -g)
+  target_compile_definitions(demos_fuzz PUBLIC DEMOS_STATIC)
+  list(APPEND DEMOS_LIBRARIES demos_fuzz)
+endif()
+
 include_directories(libsodium/src/libsodium/include/sodium/)
 include_directories(libsodium/src/libsodium/include/sodium/private/)
 
@@ -156,6 +179,10 @@ if(DEMOS_HAVE_BSYMBOLIC)
 endif()
 
 add_subdirectory(./__tests__/)
+
+if(DEMOS_FUZZ)
+  add_subdirectory(fuzz)
+endif()
 
 option(DEMOS_BUILD_LEDGER "Build the native post-quantum ledger module" OFF)
 if(DEMOS_BUILD_LEDGER)

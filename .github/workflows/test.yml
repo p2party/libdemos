@@ -2,26 +2,76 @@ name: test
 
 on:
   push:
-    branches: [master, 'research/dependencies/**']
+    branches: [master, 'research/dependencies/**', 'fix/**']
+  pull_request:
+    branches: [master]
 
 permissions:
   contents: read
 
 jobs:
   test:
-    name: Tests
-    runs-on: ubuntu-latest
+    name: Tests (${{ matrix.build }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [Debug, Release]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
-      - name: Configure native tests
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
-      - name: Build native tests
-        run: cmake --build build --parallel 2 --target demos demos_static commit_test shamir_test crypto_test merkle_test
-      - name: Run native tests
+          persist-credentials: false
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.build }}
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Run every suite
+        run: ctest --test-dir build --output-on-failure
+      - name: The shared library exports exactly the API
+        run: python3 scripts/check-exported-symbols.py build/libdemos.so
+      - name: An application's own verify cannot replace libdemos's
+        run: python3 scripts/check-interposition.py build/libdemos.so
+
+  sanitizers:
+    name: AddressSanitizer and UndefinedBehaviorSanitizer
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install Clang
         run: |
-          for suite in commit shamir crypto merkle; do
-            "./build/__tests__/${suite}_test"
-          done
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang-18 libclang-rt-18-dev
+      - name: Configure with sanitizers
+        run: cmake -S . -B build -DCMAKE_C_COMPILER=clang-18 -DCMAKE_BUILD_TYPE=Debug -DDEMOS_SANITIZE=ON
+      - name: Build
+        run: cmake --build build --parallel 2
+      - name: Run every suite under the sanitizers
+        run: ctest --test-dir build --output-on-failure
+
+  fuzz:
+    name: Fuzz smoke runs
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+          persist-credentials: false
+      - name: Install Clang and libFuzzer
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends clang-18 libclang-rt-18-dev
+      - name: Configure the harnesses
+        run: >-
+          cmake -S . -B build -DCMAKE_C_COMPILER=clang-18 -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DDEMOS_FUZZ=ON -DDEMOS_FUZZ_RUNS=20000
+      - name: Build
+        run: cmake --build build --parallel 2 --target proof_fuzz merkle_fuzz shamir_fuzz decrypt_fuzz
+      - name: Run each harness 20,000 times from its seed corpus
+        run: ctest --test-dir build --output-on-failure --tests-regex '^fuzz_'
