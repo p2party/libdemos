@@ -8,7 +8,7 @@ The code has not undergone any external security audits yet. Use at your own ris
 
 ## Native P2Party testnet transfers
 
-The optional C17 ledger library verifies native transfers for P2Party Testnet 1. Owners can choose ML-DSA-65 or the stateless hash-based SLH-DSA-SHA2-192s. A transfer signs the network ID, input unit, weight, expiry and full recipient commitment. The node atomically consumes that input and records a receipt. Existing voting and secret-sharing APIs retain their original formats.
+The optional C17 ledger library verifies native transfers for P2Party Testnet 1. Owners can choose ML-DSA-65 or the stateless hash-based SLH-DSA-SHA2-192s. A transfer signs the network ID, input unit, weight, expiry and full recipient commitment. The node atomically consumes that input and records a receipt. The voting, encryption and Merkle APIs changed their formats in 0.3.0. [Changes](CHANGELOG.md)
 
 Build the ledger module with CMake, OpenSSL 3.5 or newer and libsodium. The Linux packaging job tests both suites and publishes a statically linked verifier with its SHA-256 and source revision. The public development network uses valueless test units. Its first grant funded one unit that the native verifier accepted with ML-DSA-65 at height 2 and SLH-DSA-SHA2-192s at height 3. [Verifier format and build instructions](ledger/README.md) · [Testnet access and grants](https://github.com/p2party/p2party-js/blob/master/docs/testnet-1.md) · [Release changes and roadmap](CHANGELOG.md)
 
@@ -34,14 +34,11 @@ Identity r proves ownership with `generate_proof`. The proof reveals identities 
 
 ## Files
 
-The [chacha20poly1305](src/chacha20poly1305) directory contains symmetric and asymmetric key encryption functions. The 
-schema is AEAD and the IETF implementation. The Ed25519 keys are converted to x25519 for key agreement.
+The [chacha20poly1305](src/chacha20poly1305) directory contains symmetric and asymmetric authenticated encryption with XChaCha20-Poly1305 (IETF). Every output is a random 24-byte nonce, the ciphertext and a 16-byte tag. The asymmetric functions convert the Ed25519 keys to X25519 and derive the key with libsodium's key exchange, so the key depends on both public keys and on the direction of the message.
 
-The [merkle](src/merkle) directory contains a Merkle root getter function, a Merkle
-proof artifacts getter, a root from proof getter and a proof verification function.
+The [merkle](src/merkle) directory contains RFC 9162 Merkle trees over 64-byte leaves with SHA-512: a root, an inclusion proof for a leaf index, a root from a proof and a proof verification. The verifiers take the tree size and the leaf index, and the caller must authenticate the size together with the root.
 
-The [shamir](src/shamir) directory contains a Shamir secret split and restoration of a Uint8Array secret.
-Under the hood it uses the libsodium randombytes method to generate random coefficients for the polynomial.
+The [shamir](src/shamir) directory contains Shamir secret splitting and restoration over GF(2^8), one polynomial per secret byte. `split_secret` draws the coefficients from the libsodium generator; `split_secret_with_randomness` takes them from the caller.
 
 The [utils](src/utils) directory contains helper methods such as cryptographic random slicing of arrays etc.
 

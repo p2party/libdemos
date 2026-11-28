@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.28.1 FATAL_ERROR)
 
 # Project Name
-project(demos VERSION 0.2.8)
+project(demos VERSION 0.3.0)
 
 # set(CMAKE_C_STANDARD 23)
 
