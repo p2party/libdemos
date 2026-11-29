@@ -112,16 +112,16 @@ Every code except −36 rejects the move. −36 is a fault of the host, and a ca
 - the size limits, the amount rules;
 - the SHA-512 of `vectors/v2.json`.
 
-`demos-ledger --rules` prints it, so two builds can be compared by one value, and the genesis pins it. The encoding is in the header. A test rebuilds it from the header's constants and also compares it with the recorded value. For this tree it is
+`demos-ledger --rules` prints it, so two builds can be compared by one value, and the genesis pins it. The encoding is in the header. `ledger_move` rebuilds it from the header's constants and requires the recorded value, `DEMOS_LEDGER_RULES_DIGEST` in `ledger/CMakeLists.txt`, which `ledger_cli_rules` also requires `demos-ledger --rules` to print. The digest hashes `vectors/v2.json` as checked out, so `.gitattributes` marks that file `-text`: a checkout that converted its line endings (`core.autocrlf`) would give the same rules another digest. For this tree it is
 
 ```
-8a055a2080afaad1f8a16d3a2c9fde6df43d97dd0af96335e43587761c21da6e
-b115d5aa4d31363f92ccb2c1653e83e41d9c825ad2c79541dea966c7429f6dc1
+dbc8616a7d031b3f98af6702ce7a6b3796f10b2d261067cacc9c8402abff7c8a
+01ddbaec1c484a4563612d67be422fb9839e5c3f50e2166d492a0a8fda73c934
 ```
 
 ## Build and test
 
-You need CMake 3.28.1 or later, a C toolchain, Python 3, Ninja (optional) and OpenSSL 3.5 or later; libsodium is the vendored copy. From the repository root:
+You need CMake 3.28.1 or later, a C toolchain, Python 3, Ninja (optional) and OpenSSL 3.5 or later. Of the vendored libsodium, the ledger compiles only its SHA-512; the one function that file needs from the rest of libsodium, `sodium_memzero`, is `sha512_wipe.c`, through OpenSSL's `OPENSSL_cleanse`. From the repository root:
 
 ```sh
 cmake -S . -B build -DDEMOS_BUILD_LEDGER=ON -DCMAKE_BUILD_TYPE=Release
@@ -144,10 +144,10 @@ On macOS with Homebrew, add `-DOPENSSL_ROOT_DIR=$(brew --prefix openssl)`. `-DDE
 - `ledger_bit_flips`: every bit of an ML-DSA-65 public key and signature, every bit of an SLH-DSA-SHA2-192s public key and one bit of every byte of its signature: 58,696 changes, 74,696 checks. Each is rejected for its own reason: the key no longer opens its commitment; against the changed key's own commitment, the signature fails; a changed signature fails.
 - `ledger_truncation`: every prefix of a 22,059-byte move is truncated, and the move followed by 1 or 4,096 bytes has trailing bytes. Each sits in an exact-size heap buffer.
 - `ledger_threads`: two threads check their own moves 10,000 times each and get the single-threaded answers.
-- `ledger_cli_rules`: `demos-ledger --rules` prints a digest.
+- `ledger_cli_rules`: `demos-ledger --rules` prints the recorded digest.
 - `ledger_exported_symbols`: `libdemos_ledger` exports exactly the three functions and imports no OpenSSL signing or key-generation function. It is not registered under the sanitizers.
 
-The test signer (`signer.c`) generates keys from seeds and signs with the deterministic variants: ML-DSA with `rnd = 0^32`, SLH-DSA with `opt_rand = PK.seed`. It is linked only into the tests, the vector generator and the fuzz harness. After a deliberate change of format or rules, regenerate the vectors and record the new digest:
+The test signer (`signer.c`) generates keys from seeds and signs with the deterministic variants: ML-DSA with `rnd = 0^32`, SLH-DSA with `opt_rand = PK.seed`. It is linked only into the tests, the vector generator and the fuzz harness. After a deliberate change of format or rules, regenerate the vectors and record the new digest in `ledger/CMakeLists.txt` and above:
 
 ```sh
 build/ledger/ledger_vectors_generate > ledger/vectors/v2.json

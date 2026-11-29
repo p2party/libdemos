@@ -143,16 +143,20 @@ endif()
 # Constant time under valgrind's memcheck: the test marks secrets undefined,
 # and memcheck reports every branch and memory address computed from them.
 # It needs valgrind and its header, and runs without the sanitizers, which
-# valgrind cannot run with. The configure output says whether it is
-# registered; CI installs valgrind and counts it.
+# valgrind cannot run with. memcheck.cmake runs it and fails unless the
+# summary memcheck prints after the process has ended counts exactly the
+# controls' reports, so a report from an exit handler fails it too. The
+# configure output says whether it is registered; CI installs valgrind and
+# counts it.
 find_program(DEMOS_VALGRIND valgrind)
 check_include_file(valgrind/memcheck.h DEMOS_HAVE_VALGRIND_MEMCHECK_H)
 if(DEMOS_VALGRIND AND DEMOS_HAVE_VALGRIND_MEMCHECK_H AND NOT DEMOS_SANITIZE AND NOT EMSCRIPTEN)
   add_executable(constant_time_test ./constant_time.test.c)
   target_link_libraries(constant_time_test demos_static)
   add_test(NAME constant_time
-           COMMAND ${DEMOS_VALGRIND} --tool=memcheck --error-limit=no --leak-check=no
-                   $<TARGET_FILE:constant_time_test>)
+           COMMAND ${CMAKE_COMMAND} -DVALGRIND=${DEMOS_VALGRIND}
+                   -DPROGRAM=$<TARGET_FILE:constant_time_test>
+                   -P ${CMAKE_CURRENT_SOURCE_DIR}/memcheck.cmake)
   message(STATUS "constant_time test: registered, memcheck from ${DEMOS_VALGRIND}")
 else()
   message(STATUS "constant_time test: not registered (it needs valgrind and "

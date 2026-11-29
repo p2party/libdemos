@@ -317,7 +317,12 @@ extern "C"
   /* Shamir secret sharing over GF(2^8), one polynomial per secret byte.
    * A share is SECRET_LEN bytes followed by its x coordinate (1 to 255).
    * secret holds SECRET_LEN bytes and shares holds SHARES_LEN shares,
-   * SHARES_LEN * (SECRET_LEN + 1) bytes.
+   * SHARES_LEN * (SECRET_LEN + 1) bytes. The shares must not overlap the
+   * secret (nor, for split_secret_with_randomness, the coefficients):
+   * split_secret draws its random coefficients into shares 1 to
+   * THRESHOLD - 1 before it reads the secret, and both write share bytes
+   * while they still read the secret, so a secret stored inside shares
+   * would be overwritten and the shares would encode other bytes.
    *
    * split_secret returns 0, or -1 if THRESHOLD < 2, -2 if
    * SHARES_LEN < THRESHOLD, -3 if SHARES_LEN > 255, -4 if

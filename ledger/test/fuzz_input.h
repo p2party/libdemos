@@ -3,12 +3,16 @@
 
 /* One input of the move fuzz harness: everything demos_ledger_check_move
  * takes, in the shape of the native worker's CHECK_MOVE request (without
- * its public keys and wire length):
+ * its wire length):
  *
  *   chain ID 32 || spend suites u32 || receive suites u32 || kinds u32 ||
  *   amount rule u8 || max_expiry_ms u64 || now_ms u64 || n_auths u8 ||
- *   n_auths * (kind u8 || id 64 || amount u64 || suite u8 || commitment 64)
+ *   n_auths * (kind u8 || id 64 || amount u64 || suite u8 || commitment 64
+ *              || pk_len u16 || public key)
  *   || wire (the rest)
+ *
+ * A record's public key points into the input; pk_len 0 is a record
+ * without one (NULL, 0).
  */
 
 #include <string.h>
@@ -17,8 +21,9 @@
 
 #define FUZZ_INPUT_FIXED                                                       \
   (DEMOS_LEDGER_CHAIN_ID_BYTES + 4 + 4 + 4 + 1 + 8 + 8 + 1)
+/* A record without its public key. */
 #define FUZZ_INPUT_AUTH                                                        \
-  (1 + DEMOS_LEDGER_HASH_BYTES + 8 + 1 + DEMOS_LEDGER_HASH_BYTES)
+  (1 + DEMOS_LEDGER_HASH_BYTES + 8 + 1 + DEMOS_LEDGER_HASH_BYTES + 2)
 #define FUZZ_INPUT_MAX_AUTHS 16
 
 struct fuzz_input
@@ -66,26 +71,42 @@ fuzz_input_read(const uint8_t *data, const size_t size, struct fuzz_input *in)
   in->now_ms = fuzz_load(&data[at + 21], 8);
   in->n_auths = data[at + 29];
   at = FUZZ_INPUT_FIXED;
-  if (in->n_auths > FUZZ_INPUT_MAX_AUTHS
-      || in->n_auths > (size - at) / FUZZ_INPUT_AUTH)
-    return 0;
-  for (size_t i = 0; i < in->n_auths; i++, at += FUZZ_INPUT_AUTH)
+  if (in->n_auths > FUZZ_INPUT_MAX_AUTHS) return 0;
+  for (size_t i = 0; i < in->n_auths; i++)
   {
     demos_ledger_auth *a = &in->auths[i];
+
+    if (size - at < FUZZ_INPUT_AUTH) return 0;
     a->kind = data[at];
     memcpy(a->id, &data[at + 1], DEMOS_LEDGER_HASH_BYTES);
     a->amount = fuzz_load(&data[at + 1 + DEMOS_LEDGER_HASH_BYTES], 8);
     a->suite = data[at + 9 + DEMOS_LEDGER_HASH_BYTES];
     memcpy(a->commitment, &data[at + 10 + DEMOS_LEDGER_HASH_BYTES],
            DEMOS_LEDGER_HASH_BYTES);
+    const size_t pk_len
+        = (size_t)fuzz_load(&data[at + 10 + 2 * DEMOS_LEDGER_HASH_BYTES], 2);
+    at += FUZZ_INPUT_AUTH;
+    if (size - at < pk_len) return 0;
+    a->public_key = pk_len ? &data[at] : NULL;
+    a->public_key_len = pk_len;
+    at += pk_len;
   }
   in->wire = &data[at];
   in->wire_len = size - at;
   return 1;
 }
 
-/* Writes an input to out (at least FUZZ_INPUT_FIXED + n_auths *
- * FUZZ_INPUT_AUTH + wire_len bytes) and returns its length. */
+/* The number of bytes fuzz_input_write writes. */
+static inline size_t
+fuzz_input_size(const struct fuzz_input *in)
+{
+  size_t len = FUZZ_INPUT_FIXED + in->wire_len;
+  for (size_t i = 0; i < in->n_auths; i++)
+    len += FUZZ_INPUT_AUTH + in->auths[i].public_key_len;
+  return len;
+}
+
+/* Writes an input to out (fuzz_input_size bytes) and returns its length. */
 static inline size_t
 fuzz_input_write(const struct fuzz_input *in, uint8_t *out)
 {
@@ -99,7 +120,7 @@ fuzz_input_write(const struct fuzz_input *in, uint8_t *out)
   fuzz_store(&out[at + 21], 8, in->now_ms);
   out[at + 29] = (uint8_t)in->n_auths;
   at = FUZZ_INPUT_FIXED;
-  for (size_t i = 0; i < in->n_auths; i++, at += FUZZ_INPUT_AUTH)
+  for (size_t i = 0; i < in->n_auths; i++)
   {
     const demos_ledger_auth *a = &in->auths[i];
     out[at] = a->kind;
@@ -108,6 +129,12 @@ fuzz_input_write(const struct fuzz_input *in, uint8_t *out)
     out[at + 9 + DEMOS_LEDGER_HASH_BYTES] = a->suite;
     memcpy(&out[at + 10 + DEMOS_LEDGER_HASH_BYTES], a->commitment,
            DEMOS_LEDGER_HASH_BYTES);
+    fuzz_store(&out[at + 10 + 2 * DEMOS_LEDGER_HASH_BYTES], 2,
+               a->public_key_len);
+    at += FUZZ_INPUT_AUTH;
+    if (a->public_key_len > 0)
+      memcpy(&out[at], a->public_key, a->public_key_len);
+    at += a->public_key_len;
   }
   memcpy(&out[at], in->wire, in->wire_len);
   return at + in->wire_len;

@@ -3,12 +3,20 @@
 # demos-ledger command-line tool; and, in test builds, the test signer, the
 # tests, the known-answer vectors and the fuzz harness. The top-level
 # project includes this directory with -DDEMOS_BUILD_LEDGER=ON. It needs
-# OpenSSL 3.5 or later (ML-DSA and SLH-DSA through EVP) and compiles the
-# vendored libsodium like the core libraries, whose tagged hash and
-# ownership-proof statement move.c includes.
+# OpenSSL 3.5 or later (ML-DSA and SLH-DSA through EVP). Of the vendored
+# libsodium it compiles only the SHA-512 that move.c and the core's tagged
+# hash and ownership-proof statement, which move.c includes, call; its one
+# outside need, sodium_memzero, is sha512_wipe.c.
 
 find_package(OpenSSL 3.5 REQUIRED COMPONENTS Crypto)
 message(STATUS "Ledger verifier: OpenSSL ${OPENSSL_VERSION}")
+
+# The rules digest of this tree: ledger_move recomputes it from the header
+# and requires this value, and ledger_cli_rules requires demos-ledger
+# --rules to print it. A change to any constant, table or vector changes
+# it; change it here, and in ledger/README.md, deliberately.
+set(DEMOS_LEDGER_RULES_DIGEST
+    "dbc8616a7d031b3f98af6702ce7a6b3796f10b2d261067cacc9c8402abff7c8a01ddbaec1c484a4563612d67be422fb9839e5c3f50e2166d492a0a8fda73c934")
 
 # The rules digest covers the vectors file (demos_ledger_rules_digest), so
 # its SHA-512 is compiled in, and a changed file reconfigures.
@@ -21,20 +29,17 @@ file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ledger_vectors_sha512.h
      CONTENT "/* SHA-512 of ledger/vectors/v2.json, written by CMake. */\n#define DEMOS_LEDGER_VECTORS_SHA512 @DEMOS_LEDGER_VECTORS_BYTES@\n"
      @ONLY)
 
-set(DEMOS_LEDGER_SODIUM_SOURCES ${DEMOS_SODIUM_SOURCES})
-list(TRANSFORM DEMOS_LEDGER_SODIUM_SOURCES PREPEND ${PROJECT_SOURCE_DIR}/)
-if(DEMOS_HAVE_WUNSEQUENCED_VOLATILE)
-  set_source_files_properties(${PROJECT_SOURCE_DIR}/libsodium/src/libsodium/sodium/utils.c
-                              PROPERTIES COMPILE_OPTIONS -Wno-unsequenced-volatile)
-endif()
-set_source_files_properties(move.c PROPERTIES COMPILE_OPTIONS "${DEMOS_WARNING_FLAGS}")
+set(DEMOS_LEDGER_SODIUM_SOURCES
+    ${PROJECT_SOURCE_DIR}/libsodium/src/libsodium/crypto_hash/sha512/cp/hash_sha512_cp.c)
+set(DEMOS_LEDGER_SOURCES move.c sha512_wipe.c)
+set_source_files_properties(${DEMOS_LEDGER_SOURCES} PROPERTIES COMPILE_OPTIONS "${DEMOS_WARNING_FLAGS}")
 
-# Every ledger library compiles move.c and libsodium as the core libraries
-# do: hidden visibility, libsodium as configured, the stack protector, and
-# fortify where the core has it (DEMOS_FORTIFY_OPTIONS is empty under the
-# sanitizers).
+# Every ledger library compiles its sources and libsodium's SHA-512 as the
+# core libraries do: hidden visibility, libsodium as configured, the stack
+# protector, and fortify where the core has it (DEMOS_FORTIFY_OPTIONS is
+# empty under the sanitizers).
 function(demos_ledger_library target type)
-  add_library(${target} ${type} move.c ${DEMOS_LEDGER_SODIUM_SOURCES})
+  add_library(${target} ${type} ${DEMOS_LEDGER_SOURCES} ${DEMOS_LEDGER_SODIUM_SOURCES})
   set_target_properties(${target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON
                         POSITION_INDEPENDENT_CODE ON C_VISIBILITY_PRESET hidden)
   target_include_directories(${target} PUBLIC ${PROJECT_SOURCE_DIR}/include
@@ -43,7 +48,7 @@ function(demos_ledger_library target type)
       $<$<BOOL:${SODIUM_MINIMAL}>:MINIMAL>
       $<$<BOOL:${SODIUM_MINIMAL}>:SODIUM_LIBRARY_MINIMAL>
       $<$<BOOL:${SODIUM_ENABLE_BLOCKING_RANDOM}>:USE_BLOCKING_RANDOM>)
-  target_link_libraries(${target} PUBLIC OpenSSL::Crypto PRIVATE m ${DEMOS_SODIUM_LINK_LIBRARIES})
+  target_link_libraries(${target} PUBLIC OpenSSL::Crypto)
   if(DEMOS_HAVE_STACK_PROTECTOR)
     target_compile_options(${target} PRIVATE -fstack-protector-strong)
   endif()
@@ -86,22 +91,26 @@ if(BUILD_TESTING)
   # The test signer: tests, the vector generator and the fuzz harness only.
   add_library(demos_ledger_signer STATIC signer.c test/fixtures.c)
   target_link_libraries(demos_ledger_signer PUBLIC demos_ledger_static OpenSSL::Crypto)
+  # Reading a file, apart from the fixtures: the vectors test links the
+  # verifier and this alone, no signer.
+  add_library(demos_ledger_test_files STATIC test/files.c)
 
   add_executable(ledger_vectors_generate vectors/generate.c)
-  target_link_libraries(ledger_vectors_generate PRIVATE demos_ledger_signer)
+  target_link_libraries(ledger_vectors_generate PRIVATE demos_ledger_signer demos_ledger_test_files)
   add_executable(ledger_vectors_test test/vectors_test.c)
-  target_link_libraries(ledger_vectors_test PRIVATE demos_ledger_static)
+  target_link_libraries(ledger_vectors_test PRIVATE demos_ledger_static demos_ledger_test_files)
   add_executable(ledger_move_test test/move_test.c)
-  target_link_libraries(ledger_move_test PRIVATE demos_ledger_signer)
+  target_link_libraries(ledger_move_test PRIVATE demos_ledger_signer demos_ledger_test_files)
   target_compile_definitions(ledger_move_test PRIVATE
-                             DEMOS_LEDGER_VECTORS_FILE="${DEMOS_LEDGER_VECTORS}")
+                             DEMOS_LEDGER_VECTORS_FILE="${DEMOS_LEDGER_VECTORS}"
+                             DEMOS_LEDGER_RULES_DIGEST_KAT="${DEMOS_LEDGER_RULES_DIGEST}")
   add_executable(ledger_sweep_test test/sweep_test.c)
   target_link_libraries(ledger_sweep_test PRIVATE demos_ledger_signer)
   add_executable(ledger_threads_test test/threads_test.c)
   target_link_libraries(ledger_threads_test PRIVATE demos_ledger_signer Threads::Threads)
 
-  set(DEMOS_LEDGER_TEST_TARGETS demos_ledger_signer ledger_vectors_generate ledger_vectors_test
-      ledger_move_test ledger_sweep_test ledger_threads_test)
+  set(DEMOS_LEDGER_TEST_TARGETS demos_ledger_signer demos_ledger_test_files ledger_vectors_generate
+      ledger_vectors_test ledger_move_test ledger_sweep_test ledger_threads_test)
   foreach(test_target IN LISTS DEMOS_LEDGER_TEST_TARGETS)
     set_target_properties(${test_target} PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
     target_compile_options(${test_target} PRIVATE ${DEMOS_WARNING_FLAGS} ${DEMOS_FORTIFY_OPTIONS})
@@ -125,7 +134,8 @@ if(BUILD_TESTING)
   add_test(NAME ledger_truncation COMMAND ledger_sweep_test truncation)
   add_test(NAME ledger_threads COMMAND ledger_threads_test)
   add_test(NAME ledger_cli_rules COMMAND demos-ledger --rules)
-  set_tests_properties(ledger_cli_rules PROPERTIES PASS_REGULAR_EXPRESSION "^[0-9a-f]+\n$")
+  set_tests_properties(ledger_cli_rules PROPERTIES
+                       PASS_REGULAR_EXPRESSION "^${DEMOS_LEDGER_RULES_DIGEST}\n$")
   set(DEMOS_LEDGER_TESTS ledger_vectors_reproduce ledger_vectors ledger_vectors_provider_fault
       ledger_vectors_model ledger_move ledger_bit_flips ledger_truncation ledger_threads
       ledger_cli_rules)

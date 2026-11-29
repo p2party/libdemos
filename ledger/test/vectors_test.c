@@ -18,41 +18,11 @@
 
 #include "../../__tests__/check.h"
 #include "codes.h"
+#include "files.h"
 #include "fuzz_input.h"
 #include "json.h"
 
 #define HASH DEMOS_LEDGER_HASH_BYTES
-
-static char *
-read_file(const char *path, size_t *len)
-{
-  FILE *f = fopen(path, "rb");
-  char *bytes = NULL;
-  size_t capacity = 0;
-
-  *len = 0;
-  if (f == NULL) return NULL;
-  for (;;)
-  {
-    if (*len == capacity)
-    {
-      capacity = capacity ? 2 * capacity : 1 << 20;
-      char *grown = realloc(bytes, capacity);
-      if (grown == NULL)
-      {
-        free(bytes);
-        fclose(f);
-        return NULL;
-      }
-      bytes = grown;
-    }
-    const size_t n = fread(&bytes[*len], 1, capacity - *len, f);
-    *len += n;
-    if (n == 0) break;
-  }
-  fclose(f);
-  return bytes;
-}
 
 /* A vector's inputs, read from the file. */
 struct vector
@@ -60,8 +30,29 @@ struct vector
   char name[80];
   struct fuzz_input in;
   uint8_t *wire;
+  uint8_t *keys[FUZZ_INPUT_MAX_AUTHS];
   int code;
 };
+
+static void
+free_vector(struct vector *v)
+{
+  free(v->wire);
+  for (size_t i = 0; i < FUZZ_INPUT_MAX_AUTHS; i++)
+    free(v->keys[i]);
+}
+
+/* A record's key: a hexadecimal string, empty for a record without one
+ * (NULL, 0). The buffer goes to *buffer, for free_vector. */
+static int
+read_key(const struct json *s, const uint8_t **key, size_t *len,
+         uint8_t **buffer)
+{
+  *buffer = json_hex_alloc(s, len);
+  if (*buffer == NULL) return 0;
+  *key = *len ? *buffer : NULL;
+  return 1;
+}
 
 static int
 read_policy(const struct json *p, demos_ledger_policy *policy)
@@ -113,7 +104,9 @@ read_vector(const struct json *j, struct vector *v)
     auth->suite = (uint8_t)json_int(json_get(a, "suite"));
     if (!json_hex(json_get(a, "id"), auth->id, HASH)
         || !json_u64(json_get(a, "amount"), &auth->amount)
-        || !json_hex(json_get(a, "commitment"), auth->commitment, HASH))
+        || !json_hex(json_get(a, "commitment"), auth->commitment, HASH)
+        || !read_key(json_get(a, "public_key"), &auth->public_key,
+                     &auth->public_key_len, &v->keys[i]))
       return 0;
   }
   v->wire = json_hex_alloc(json_get(j, "wire"), &v->in.wire_len);
@@ -175,8 +168,7 @@ static int
 write_corpus(const char *directory, const struct vector *v)
 {
   char path[4096];
-  uint8_t *bytes = malloc(FUZZ_INPUT_FIXED + v->in.n_auths * FUZZ_INPUT_AUTH
-                          + v->in.wire_len);
+  uint8_t *bytes = malloc(fuzz_input_size(&v->in));
 
   if (bytes == NULL
       || (size_t)snprintf(path, sizeof path, "%s/%s", directory, v->name)
@@ -187,8 +179,8 @@ write_corpus(const char *directory, const struct vector *v)
   }
   const size_t len = fuzz_input_write(&v->in, bytes);
   FILE *f = fopen(path, "wb");
-  const int ok = f != NULL && fwrite(bytes, 1, len, f) == len;
-  if (f != NULL && fclose(f) != 0) return 0;
+  int ok = f != NULL && fwrite(bytes, 1, len, f) == len;
+  if (f != NULL && fclose(f) != 0) ok = 0;
   free(bytes);
   return ok;
 }
@@ -223,7 +215,7 @@ main(int argc, char **argv)
   }
 
   size_t len = 0;
-  char *text = read_file(argv[1], &len);
+  char *text = test_read_file(argv[1], &len);
   struct json *root = text ? json_parse(text, len) : NULL;
   const struct json *list = json_get(root, "vectors");
   const size_t n = json_count(list);
@@ -238,13 +230,13 @@ main(int argc, char **argv)
     if (!read_vector(json_item(list, i), &v))
     {
       CHECK(0, "vector %zu is well formed", i);
-      free(v.wire);
+      free_vector(&v);
       continue;
     }
     if (corpus)
     {
       written += (size_t)write_corpus(argv[3], &v);
-      free(v.wire);
+      free_vector(&v);
       continue;
     }
 
@@ -260,7 +252,7 @@ main(int argc, char **argv)
     if (v.code == 0) accepted++;
     else
       rejected++;
-    free(v.wire);
+    free_vector(&v);
   }
 
   if (corpus)

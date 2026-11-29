@@ -4,11 +4,13 @@
 The order of the checks is the numbered list "check order:" in
 include/demos_ledger.h, the one description of it. The model reads that
 list and the result codes from the header. Its own checks are STEPS, one
-per numbered step, run in that order, and it fails unless STEPS names the
-same results as the header, step for step. So an order changed in the
-header, in the model or (through the reject-pair-* vectors, which hold the
-faults of two neighbouring steps) in the verifier without the others fails
-this test.
+per numbered step, run in that order, and it fails unless each step of
+STEPS has the number, the name and the results of the header's step, so
+two steps swapped in the header fail even where their results are the
+same. So an order changed in the header, in the model or (through the
+reject-pair-* vectors, which hold two faults of neighbouring steps or of
+one step in wire order) in the verifier without the others fails this
+test.
 
 It decodes every wire with its own reader and applies every check of
 demos_ledger_check_move except the signature itself. It requires the
@@ -63,18 +65,25 @@ def bit(n):
 
 
 def documented(header):
-    """The header's result codes by name, and its numbered check order."""
+    """The header's result codes by name, and its numbered check order as
+    (number, name, results) for each step."""
     text = header.read_text()
     codes = {name: int(value) for name, value in
              re.findall(r"DEMOS_LEDGER_(?:E_)?(\w+) = (-?\d+)", text)}
     start, end = text.find("check order:"), text.find("end of the check order.")
     if start < 0 or end < start:
         sys.exit(f"FAIL: {header} has no check order")
-    steps = re.findall(r"^\s*\*\s+(\d+)\.\s+([A-Z_]+(?:, [A-Z_]+)*):",
+    steps = re.findall(r"^\s*\*\s+(\d+)\.\s+([A-Z_]+(?:, [A-Z_]+)*) \(([a-z][a-z0-9-]*)\):",
                        text[start:end], re.M)
-    if [int(number) for number, _ in steps] != list(range(1, len(steps) + 1)):
+    numbered = re.findall(r"^\s*\*\s+(\d+)\.\s", text[start:end], re.M)
+    if len(numbered) != len(steps):
+        sys.exit(f"FAIL: a step of {header}'s check order has no results and name")
+    if [int(number) for number, _, _ in steps] != list(range(1, len(steps) + 1)):
         sys.exit(f"FAIL: the steps of {header}'s check order are not numbered 1 to n")
-    return codes, [tuple(names.split(", ")) for _, names in steps]
+    if len({name for _, _, name in steps}) != len(steps):
+        sys.exit(f"FAIL: two steps of {header}'s check order have one name")
+    return codes, [(int(number), name, tuple(results.split(", ")))
+                   for number, results, name in steps]
 
 
 class Move:
@@ -270,7 +279,8 @@ def s_record_count(m):
 
 def s_records(m):
     for auth, (unit, suite, _, _) in zip(m.auths, m.inputs):
-        if auth["kind"] != 1 or bytes.fromhex(auth["id"]) != unit or auth["suite"] != suite:
+        if auth["kind"] != 1 or bytes.fromhex(auth["id"]) != unit or auth["suite"] != suite \
+                or auth["public_key"]:
             raise Reject("AUTH_MISMATCH")
         if not 1 <= int(auth["amount"]) <= MAX_AMOUNT:
             raise Reject("AUTH_AMOUNT")
@@ -294,46 +304,46 @@ def s_signatures(m):
 
 
 # The model's checks, one per step of the header's check order, run in this
-# order; each may give only the results it names.
+# order: the step's number, its name, the results it may give, the check.
 STEPS = [
-    (("ARGUMENT",), s_arguments),
-    (("POLICY",), s_policy),
-    (("SIZE",), s_size),
-    (("TRUNCATED",), s_header),
-    (("MAGIC",), s_magic),
-    (("VERSION",), s_version),
-    (("KIND_UNKNOWN",), s_kind_known),
-    (("TOO_MANY_INPUTS",), s_inputs_counted),
-    (("TOO_MANY_OUTPUTS",), s_outputs_counted),
-    (("EXTRA_TOO_LONG",), s_extra_bounded),
-    (("KIND_DISABLED",), s_kind_enabled),
-    (("KIND_UNSUPPORTED",), s_kind_supported),
-    (("CHAIN",), s_chain),
-    (("NO_INPUTS",), s_some_inputs),
-    (("NO_OUTPUTS",), s_some_outputs),
-    (("EXTRA",), s_no_extra),
-    (("TRUNCATED", "SUITE_UNKNOWN", "SUITE_NOT_LEDGER", "OUTPUT_TYPE"), s_lists),
-    (("TRAILING",), s_trailing),
-    (("SPEND_SUITE_DISABLED",), s_input_suites),
-    (("SPEND_SUITE_DISABLED", "RECEIVE_SUITE_DISABLED"), s_output_suites),
-    (("AMOUNT", "AMOUNT_RULE"), s_amounts),
-    (("DUPLICATE_INPUT",), s_distinct_inputs),
-    (("DUPLICATE_OUTPUT",), s_distinct_outputs),
-    (("EXPIRY_ZERO",), s_expiry_set),
-    (("EXPIRED",), s_not_expired),
-    (("EXPIRY_TOO_FAR",), s_expiry_near),
-    (("AUTH_COUNT",), s_record_count),
-    (("AUTH_MISMATCH", "AUTH_AMOUNT"), s_records),
-    (("CONSERVATION",), s_conservation),
-    (("OPENING",), s_openings),
-    (("SIGNATURE", "PROVIDER"), s_signatures),
+    (1, "arguments", ("ARGUMENT",), s_arguments),
+    (2, "policy", ("POLICY",), s_policy),
+    (3, "size", ("SIZE",), s_size),
+    (4, "header", ("TRUNCATED",), s_header),
+    (5, "magic", ("MAGIC",), s_magic),
+    (6, "version", ("VERSION",), s_version),
+    (7, "kind", ("KIND_UNKNOWN",), s_kind_known),
+    (8, "input-count", ("TOO_MANY_INPUTS",), s_inputs_counted),
+    (9, "output-count", ("TOO_MANY_OUTPUTS",), s_outputs_counted),
+    (10, "extra-length", ("EXTRA_TOO_LONG",), s_extra_bounded),
+    (11, "kind-enabled", ("KIND_DISABLED",), s_kind_enabled),
+    (12, "kind-checked", ("KIND_UNSUPPORTED",), s_kind_supported),
+    (13, "chain", ("CHAIN",), s_chain),
+    (14, "some-inputs", ("NO_INPUTS",), s_some_inputs),
+    (15, "some-outputs", ("NO_OUTPUTS",), s_some_outputs),
+    (16, "no-extra", ("EXTRA",), s_no_extra),
+    (17, "lists", ("TRUNCATED", "SUITE_UNKNOWN", "SUITE_NOT_LEDGER", "OUTPUT_TYPE"), s_lists),
+    (18, "trailing", ("TRAILING",), s_trailing),
+    (19, "input-suites", ("SPEND_SUITE_DISABLED",), s_input_suites),
+    (20, "output-suites", ("SPEND_SUITE_DISABLED", "RECEIVE_SUITE_DISABLED"), s_output_suites),
+    (21, "amounts", ("AMOUNT", "AMOUNT_RULE"), s_amounts),
+    (22, "distinct-inputs", ("DUPLICATE_INPUT",), s_distinct_inputs),
+    (23, "distinct-outputs", ("DUPLICATE_OUTPUT",), s_distinct_outputs),
+    (24, "expiry-set", ("EXPIRY_ZERO",), s_expiry_set),
+    (25, "not-expired", ("EXPIRED",), s_not_expired),
+    (26, "expiry-near", ("EXPIRY_TOO_FAR",), s_expiry_near),
+    (27, "record-count", ("AUTH_COUNT",), s_record_count),
+    (28, "records", ("AUTH_MISMATCH", "AUTH_AMOUNT"), s_records),
+    (29, "conservation", ("CONSERVATION",), s_conservation),
+    (30, "openings", ("OPENING",), s_openings),
+    (31, "signatures", ("SIGNATURE", "PROVIDER"), s_signatures),
 ]
 
 
 def check(policy, now, auths, wire):
     """Runs STEPS in order; returns the move, or raises the first Reject."""
     m = Move(policy, now, auths, wire)
-    for names, step in STEPS:
+    for _, _, names, step in STEPS:
         try:
             step(m)
         except Reject as reject:
@@ -347,14 +357,14 @@ def check(policy, now, auths, wire):
 def main(path, header):
     codes, order = documented(header)
     failures = []
-    mine = [names for names, _ in STEPS]
+    mine = [(number, name, names) for number, name, names, _ in STEPS]
     if mine != order:
         first = next((i for i, (a, b) in enumerate(zip(mine, order)) if a != b),
                      min(len(mine), len(order)))
         sys.exit(f"FAIL: the model's check order and the header's differ at step "
                  f"{first + 1}: the model has {mine[first] if first < len(mine) else 'nothing'}, "
                  f"the header {order[first] if first < len(order) else 'nothing'}")
-    for names in order:
+    for _, _, names in order:
         for name in names:
             if name not in codes:
                 failures.append(f"the header's check order names {name}, which is no result")

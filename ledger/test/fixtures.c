@@ -1,5 +1,7 @@
 #include <string.h>
 
+#include <openssl/crypto.h>
+
 #include "fixtures.h"
 
 static void
@@ -47,7 +49,9 @@ fixture_key(const uint8_t suite, const uint32_t index,
   if (len == 0 || len > sizeof bytes) return 0;
   fixture_bytes("key", 16u * suite + index, bytes, len);
   if (seed != NULL) memcpy(seed, bytes, len);
-  return demos_ledger_test_key_from_seed(suite, bytes, len, key);
+  const int made = demos_ledger_test_key_from_seed(suite, bytes, len, key);
+  OPENSSL_cleanse(bytes, sizeof bytes);
+  return made;
 }
 
 demos_ledger_policy
@@ -130,4 +134,40 @@ fixture_body(demos_ledger_test_body *body, const uint64_t fee)
   fixture_chain(0, body->chain_id);
   body->expiry_ms = FIXTURE_NOW_MS + FIXTURE_HOUR_MS;
   body->fee = fee;
+}
+
+void
+fixture_body_from_decoded(const demos_ledger_decoded *d,
+                          demos_ledger_test_body *body)
+{
+  memset(body, 0, sizeof *body);
+  body->kind = d->kind;
+  memcpy(body->chain_id, d->chain_id, DEMOS_LEDGER_CHAIN_ID_BYTES);
+  body->expiry_ms = d->expiry_ms;
+  body->fee = d->fee;
+  body->n_inputs = d->n_inputs;
+  body->n_outputs = d->n_outputs;
+  body->extra = d->extra;
+  body->extra_len = d->extra_len;
+  for (size_t i = 0; i < d->n_inputs; i++)
+  {
+    demos_ledger_test_input *in = &body->inputs[i];
+
+    memcpy(in->unit_id, d->inputs[i].unit_id, DEMOS_LEDGER_HASH_BYTES);
+    in->suite = d->inputs[i].suite;
+    memcpy(in->nonce_hash, d->inputs[i].nonce_hash, DEMOS_LEDGER_HASH_BYTES);
+    in->public_key = d->inputs[i].public_key;
+    in->public_key_len = d->inputs[i].public_key_len;
+  }
+  for (size_t o = 0; o < d->n_outputs; o++)
+  {
+    demos_ledger_output *out = &body->outputs[o];
+
+    out->type = d->outputs[o].type;
+    out->suite = d->outputs[o].suite;
+    memcpy(out->commitment, d->outputs[o].commitment, DEMOS_LEDGER_HASH_BYTES);
+    if (d->outputs[o].target != NULL)
+      memcpy(out->target, d->outputs[o].target, DEMOS_LEDGER_HASH_BYTES);
+    out->amount = d->outputs[o].amount;
+  }
 }

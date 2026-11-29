@@ -6,6 +6,7 @@
  * SHA-512(label || u32 index || u32 (j / 64)), so the vectors can say how
  * each value was made, and another implementation can make it again. */
 
+#include "../move_internal.h"
 #include "../signer.h"
 
 #define FIXTURE_NOW_MS UINT64_C(1800000000000)
@@ -51,5 +52,11 @@ void fixture_position_output(demos_ledger_test_body *body, size_t o,
 /* A TRANSFER body on chain 0 expiring an hour after FIXTURE_NOW_MS, with no
  * inputs or outputs yet. */
 void fixture_body(demos_ledger_test_body *body, uint64_t fee);
+
+/* The body the decoder read, field by field, for the test signer to encode
+ * again: the round-trip test and the fuzz oracle both use it, so the two
+ * cannot drift apart. Its pointers point into the decoded wire. */
+void fixture_body_from_decoded(const demos_ledger_decoded *d,
+                               demos_ledger_test_body *body);
 
 #endif

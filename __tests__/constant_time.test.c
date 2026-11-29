@@ -126,6 +126,19 @@ known(const uint8_t *value, const size_t len, const char *hex)
   return 1;
 }
 
+/* 1 if the Ed25519 secret key's first half, its seed, gives this public key
+ * and this secret key. Both must be marked public. */
+static int
+same_key_pair(const uint8_t *public_key, const uint8_t *secret_key)
+{
+  uint8_t pk[crypto_sign_ed25519_PUBLICKEYBYTES];
+  uint8_t sk[crypto_sign_ed25519_SECRETKEYBYTES];
+
+  return keypair_from_seed(pk, sk, secret_key) == 0
+         && memcmp(pk, public_key, sizeof pk) == 0
+         && memcmp(sk, secret_key, sizeof sk) == 0;
+}
+
 static void
 check_field_arithmetic(void)
 {
@@ -243,10 +256,17 @@ check_signatures_and_hashing(void)
   int res = keypair_from_secret_key(pk_again, sk);
   check_quiet("keypair_from_secret_key (secret key)", before,
               res == 0 && memcmp(pk_again, pk, sizeof pk) == 0);
-  CHECK(keypair_reports == 0 && generated == 0,
+
+  /* The key pair is right when its seed, the secret key's first half,
+   * gives it again; the measured calls are over, so the seed is read as
+   * public data. */
+  PUBLIC(sk, sizeof sk);
+  const int derived = same_key_pair(pk, sk);
+  CHECK(keypair_reports == 0 && generated == 0 && derived,
         "keypair (the seed it draws): no branch or address depends on a "
-        "secret (%lu memcheck reports), and the result is right (%s)",
-        keypair_reports, generated == 0 ? "yes" : "no");
+        "secret (%lu memcheck reports), and the result is right: its seed "
+        "gives the same key pair (%s)",
+        keypair_reports, generated == 0 && derived ? "yes" : "no");
 
   for (unsigned int i = 0; i < sizeof data; i++)
     data[i] = (uint8_t)i;
@@ -337,11 +357,20 @@ check_commitments(void)
   int res = generate_identities(N, nonces, pks, sks);
   const unsigned long identities_reports = reports() - before;
   drawn_secrets("generate_identities");
-  CHECK(identities_reports == 0 && res == 0,
+
+  /* Each identity's key pair is the one its seed gives. */
+  PUBLIC(pks, sizeof pks);
+  PUBLIC(sks, sizeof sks);
+  int derived = 1;
+  for (unsigned int i = 0; i < N; i++)
+    derived = derived
+              && same_key_pair(&pks[i * crypto_sign_ed25519_PUBLICKEYBYTES],
+                               &sks[i * crypto_sign_ed25519_SECRETKEYBYTES]);
+  CHECK(identities_reports == 0 && res == 0 && derived,
         "generate_identities (the nonces and seeds it draws): no branch or "
         "address depends on a secret (%lu memcheck reports), and the result "
-        "is right (%s)",
-        identities_reports, res == 0 ? "yes" : "no");
+        "is right: each seed gives its identity's key pair (%s)",
+        identities_reports, res == 0 && derived ? "yes" : "no");
 
   for (unsigned int i = 0; i < sizeof nonces; i++)
     nonces[i] = (uint8_t)i;
