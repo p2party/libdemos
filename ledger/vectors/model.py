@@ -12,14 +12,16 @@ reject-pair-* vectors, which hold two faults of neighbouring steps or of
 one step in wire order) in the verifier without the others fails this
 test.
 
-It decodes every wire with its own reader and applies every check of
-demos_ledger_check_move except the signature itself. It requires the
-vector's code wherever that code comes from those checks. A vector
+It decodes every wire with its own reader, every kind's extra data and
+every block header included, and applies every check of
+demos_ledger_check_move except the signature itself: the openings of
+owner commitments and of validator IDs are recomputed here. It requires
+the vector's code wherever that code comes from those checks. A vector
 rejected for its signature must pass them all, as must an accepted one,
 whose identifiers (move ID, witness hash, output IDs) and outputs the model
 recomputes. For the accepted vectors it also recomputes the file's
-derivations: the chain IDs, the key seeds, each record's unit ID and nonce
-hash. Only Python's hashlib is used; there is no ML-DSA or SLH-DSA here, so
+derivations: the chain IDs, the key seeds, each record's unit or position
+ID and the nonce hashes. Only Python's hashlib is used; there is no ML-DSA or SLH-DSA here, so
 the signatures are left to the C tests.
 
     python3 model.py ledger/vectors/v2.json [include/demos_ledger.h]
@@ -34,9 +36,20 @@ import sys
 MAGIC, VERSION, HEADER = b"PL", 2, 56
 MAX_INPUTS, MAX_OUTPUTS, MAX_EXTRA, MAX_WIRE = 8, 16, 16384, 131072
 MAX_AMOUNT, MAX_EXPIRY = 1 << 62, 86400000
+MAX_ENDPOINT, MAX_COMMISSION = 200, 10000
+BLOCK_VERSION, PARENT, MAX_PAYLOAD, MAX_MOVES, EXEC = 2, 70, 1048576, 512, 208
 # suite: (public key bytes, signature bytes, usable in a move)
 SUITES = {1: (1952, 3309, True), 2: (48, 16224, True), 3: (2592, 4627, True),
           4: (64, 29792, True), 5: (1312, 2420, False)}
+# kind: (min inputs, max inputs, min outputs, max outputs, max extra); kinds
+# 5 to 9 are not checked.
+KINDS = {1: (1, 8, 1, 16, 0), 2: (0, 0, 0, 0, 2786), 3: (0, 8, 0, 16, 5449),
+         4: (0, 0, 0, 0, 16384)}
+# VALIDATOR action: (min inputs, max inputs, max outputs)
+ACTIONS = {1: (1, 8, 16), 2: (0, 0, 0), 3: (1, 8, 16), 4: (0, 0, 0)}
+REGISTER, ROTATE, ENDPOINT, RETIRE = 1, 2, 3, 4
+UNIT, POSITION, VALIDATOR, AUTHOR = 1, 2, 3, 4
+ZERO = bytes(64)
 
 
 class Reject(Exception):
@@ -64,20 +77,39 @@ def bit(n):
     return 1 << (n - 1)
 
 
+def sha512(data):
+    return hashlib.sha512(data).digest()
+
+
+def validator_id(chain, suite, key_hash):
+    return th("p2party/ledger/v2/validator-id", chain + bytes([suite]) + key_hash)
+
+
 def documented(header):
     """The header's result codes by name, and its numbered check order as
     (number, name, results) for each step."""
     text = header.read_text()
     codes = {name: int(value) for name, value in
              re.findall(r"DEMOS_LEDGER_(?:E_)?(\w+) = (-?\d+)", text)}
-    start, end = text.find("check order:"), text.find("end of the check order.")
-    if start < 0 or end < start:
+    # The list's own lines, not the words quoted in the paragraph above it.
+    start = re.search(r"^\s*\*\s+check order:\s*$", text, re.M)
+    end = re.search(r"^\s*\*\s+end of the check order\.\s*$", text, re.M)
+    if start is None or end is None or end.start() < start.end():
         sys.exit(f"FAIL: {header} has no check order")
-    steps = re.findall(r"^\s*\*\s+(\d+)\.\s+([A-Z_]+(?:, [A-Z_]+)*) \(([a-z][a-z0-9-]*)\):",
-                       text[start:end], re.M)
-    numbered = re.findall(r"^\s*\*\s+(\d+)\.\s", text[start:end], re.M)
-    if len(numbered) != len(steps):
+    start, end = start.end(), end.start()
+    # Each step is its numbered line and the lines under it, joined.
+    lines = [re.sub(r"^\s*\*\s?", "", line) for line in text[start:end].splitlines()]
+    joined = []
+    for line in lines:
+        if re.match(r"\s*\d+\.\s", line):
+            joined.append(line.strip())
+        elif joined:
+            joined[-1] += " " + line.strip()
+    steps = [re.match(r"(\d+)\.\s+([A-Z_]+(?:, [A-Z_]+)*) \(([a-z][a-z0-9-]*)\):", step)
+             for step in joined]
+    if not steps or None in steps:
         sys.exit(f"FAIL: a step of {header}'s check order has no results and name")
+    steps = [step.groups() for step in steps]
     if [int(number) for number, _, _ in steps] != list(range(1, len(steps) + 1)):
         sys.exit(f"FAIL: the steps of {header}'s check order are not numbered 1 to n")
     if len({name for _, _, name in steps}) != len(steps):
@@ -86,22 +118,35 @@ def documented(header):
                    for number, results, name in steps]
 
 
-class Move:
-    """What the steps have read so far."""
+class Reader:
+    """Bytes consumed from the front; a field cut short raises short."""
 
-    def __init__(self, policy, now, auths, wire):
-        self.policy, self.now, self.auths, self.wire, self.at = policy, now, auths, wire, 0
-        self.chain = bytes.fromhex(policy["chain_id"])
+    def __init__(self, data, short):
+        self.data, self.at, self.short = data, 0, short
 
     def take(self, n):
-        if n > len(self.wire) - self.at:
-            raise Reject("TRUNCATED")
-        piece = self.wire[self.at:self.at + n]
+        if n > len(self.data) - self.at:
+            raise Reject(self.short)
+        piece = self.data[self.at:self.at + n]
         self.at += n
         return piece
 
     def number(self, n):
         return int.from_bytes(self.take(n), "big")
+
+    def left(self):
+        return len(self.data) - self.at
+
+
+class Move(Reader):
+    """What the steps have read so far."""
+
+    def __init__(self, policy, now, auths, wire):
+        super().__init__(wire, "TRUNCATED")
+        self.policy, self.now, self.auths, self.wire = policy, now, auths, wire
+        self.chain = bytes.fromhex(policy["chain_id"])
+        self.authorizer_suite = None  # in the wire; 0 when a record gives it
+        self.action = self.role = None
 
 
 def suite_in_moves(suite):
@@ -111,14 +156,21 @@ def suite_in_moves(suite):
         raise Reject("SUITE_NOT_LEDGER")
 
 
+def take_key(r):
+    suite = r.number(1)
+    suite_in_moves(suite)
+    return suite, r.take(SUITES[suite][0])
+
+
 def s_arguments(m):
     """The vectors cannot hold a NULL pointer: nothing to check here."""
 
 
 def s_policy(m):
     p = m.policy
-    if (p["spend_suites"] | p["receive_suites"]) & ~0xF or p["kinds"] & ~0x1FF \
-            or p["amount_rule"] > 2 or not 1 <= int(p["max_expiry_ms"]) <= MAX_EXPIRY:
+    if (p["spend_suites"] | p["receive_suites"] | p["consensus_suites"]) & ~0xF \
+            or p["kinds"] & ~0x1FF or p["amount_rule"] > 2 \
+            or not 1 <= int(p["max_expiry_ms"]) <= MAX_EXPIRY:
         raise Reject("POLICY")
 
 
@@ -170,7 +222,7 @@ def s_kind_enabled(m):
 
 
 def s_kind_supported(m):
-    if m.kind != 1:
+    if m.kind not in KINDS:
         raise Reject("KIND_UNSUPPORTED")
 
 
@@ -179,18 +231,24 @@ def s_chain(m):
         raise Reject("CHAIN")
 
 
-def s_some_inputs(m):
-    if m.n_in == 0:
+def s_kind_inputs(m):
+    low, high = KINDS[m.kind][0:2]
+    if m.n_in < low:
         raise Reject("NO_INPUTS")
+    if m.n_in > high:
+        raise Reject("KIND_INPUTS")
 
 
-def s_some_outputs(m):
-    if m.n_out == 0:
+def s_kind_outputs(m):
+    low, high = KINDS[m.kind][2:4]
+    if m.n_out < low:
         raise Reject("NO_OUTPUTS")
+    if m.n_out > high:
+        raise Reject("KIND_OUTPUTS")
 
 
-def s_no_extra(m):
-    if m.extra_len != 0:
+def s_kind_extra(m):
+    if m.extra_len > KINDS[m.kind][4]:
         raise Reject("EXTRA")
 
 
@@ -213,10 +271,94 @@ def s_lists(m):
         suite = m.number(1)
         suite_in_moves(suite)
         m.outputs.append((kind, suite, m.take(64), target, m.number(8)))
-    m.take(m.extra_len)
+    m.extra = m.take(m.extra_len)
+
+
+def header(data):
+    """A block header within its length, field by field."""
+    r = Reader(data, "EVIDENCE_HEADER")
+    h = {}
+    if r.number(1) != BLOCK_VERSION:
+        raise Reject("EVIDENCE_HEADER")
+    h["chain"], h["epoch"], h["round"], h["author"] = r.take(32), r.number(4), r.number(4), r.number(2)
+    h["suite"] = r.number(1)
+    suite_in_moves(h["suite"])
+    r.take(8)
+    parents = r.take(PARENT * r.number(2))
+    keys = [(int.from_bytes(parents[i + 2:i + 6], "big"), int.from_bytes(parents[i:i + 2], "big"))
+            for i in range(0, len(parents), PARENT)]
+    if any(a >= b for a, b in zip(keys, keys[1:])):
+        raise Reject("EVIDENCE_HEADER")
+    if r.number(4) > MAX_PAYLOAD:
+        raise Reject("EVIDENCE_HEADER")
+    r.take(64)
+    if r.number(2) > MAX_MOVES:
+        raise Reject("EVIDENCE_HEADER")
+    h["exec"] = r.take(EXEC)
+    r.take(64 + 2)
+    h["body"] = data[:r.at]
+    if r.left() != SUITES[h["suite"]][1]:
+        raise Reject("EVIDENCE_HEADER")
+    return h
+
+
+def s_extra(m):
+    r = Reader(m.extra, "EXTRA_LENGTH")
+    if m.kind == 2:
+        m.position = r.take(64)
+        m.owner_suite, = r.number(1),
+        suite_in_moves(m.owner_suite)
+        m.owner_nonce_hash, m.owner_key = r.take(64), r.take(SUITES[m.owner_suite][0])
+        m.dest_suite = r.number(1)
+        suite_in_moves(m.dest_suite)
+        r.take(64)
+        m.authorizer_suite = m.owner_suite
+    elif m.kind == 3:
+        m.action = r.number(1)
+        if m.action not in ACTIONS:
+            raise Reject("VALIDATOR_ACTION")
+        low, high, outputs = ACTIONS[m.action]
+        if m.n_in < low:
+            raise Reject("NO_INPUTS")
+        if m.n_in > high:
+            raise Reject("KIND_INPUTS")
+        if m.n_out > outputs:
+            raise Reject("KIND_OUTPUTS")
+        if m.action == REGISTER:
+            m.operator_suite, m.operator_key = take_key(r)
+            r.take(4)
+            m.consensus_suite, _ = take_key(r)
+            m.endpoint = r.take(r.number(1))
+            m.commission = r.number(2)
+            m.authorizer_suite = m.operator_suite
+        else:
+            m.validator = r.take(64)
+            if m.action == ROTATE:
+                m.role = r.number(1)
+                if m.role not in (0, 1):
+                    raise Reject("SIGNER_ROLE")
+                r.take(4)
+                m.consensus_suite, _ = take_key(r)
+            elif m.action == ENDPOINT:
+                m.endpoint = r.take(r.number(1))
+            m.authorizer_suite = 0
+    elif m.kind == 4:
+        m.evidence_kind = r.number(1)
+        if m.evidence_kind not in (1, 2):
+            raise Reject("EVIDENCE_KIND")
+        m.headers = [header(r.take(r.number(4))) for _ in range(2)]
+    if r.left():
+        raise Reject("EXTRA_LENGTH")
+
+
+def s_witness(m):
     m.body = m.wire[:m.at]
     for (_, suite, _, _) in m.inputs:
         m.take(SUITES[suite][1])
+    if m.authorizer_suite:
+        m.take(SUITES[m.authorizer_suite][1])
+    elif m.authorizer_suite == 0:
+        m.last_signature = m.take(len(m.wire) - m.at)
     m.witness = m.wire[len(m.body):m.at]
 
 
@@ -236,6 +378,23 @@ def s_output_suites(m):
             raise Reject("SPEND_SUITE_DISABLED")
         if kind == 1 and not m.policy["receive_suites"] & bit(suite):
             raise Reject("RECEIVE_SUITE_DISABLED")
+
+
+def s_extra_suites(m):
+    p = m.policy
+    if m.kind == 2:
+        if not p["spend_suites"] & bit(m.owner_suite):
+            raise Reject("SPEND_SUITE_DISABLED")
+        if not p["receive_suites"] & bit(m.dest_suite):
+            raise Reject("RECEIVE_SUITE_DISABLED")
+    elif m.kind == 3:
+        if m.action == REGISTER and not p["spend_suites"] & bit(m.operator_suite):
+            raise Reject("SPEND_SUITE_DISABLED")
+        if m.action in (REGISTER, ROTATE) and not p["consensus_suites"] & bit(m.consensus_suite):
+            raise Reject("CONSENSUS_SUITE_DISABLED")
+    elif m.kind == 4:
+        if any(not p["consensus_suites"] & bit(h["suite"]) for h in m.headers):
+            raise Reject("CONSENSUS_SUITE_DISABLED")
 
 
 def s_amounts(m):
@@ -272,30 +431,120 @@ def s_expiry_near(m):
         raise Reject("EXPIRY_TOO_FAR")
 
 
+def endpoint_valid(e):
+    if not 8 <= len(e) <= MAX_ENDPOINT or not e.startswith(b"https://"):
+        return False
+    if any(not 0x21 <= c <= 0x7e or c == ord("#") for c in e):
+        return False
+    authority = re.split(rb"[/?]", e[8:], maxsplit=1)[0]
+    return authority != b"" and b"@" not in authority and not authority.startswith(b":")
+
+
+def s_kind_rules(m):
+    if m.kind == 3:
+        if m.action in (REGISTER, ENDPOINT) and not endpoint_valid(m.endpoint):
+            raise Reject("ENDPOINT")
+        if m.action == REGISTER and m.commission > MAX_COMMISSION:
+            raise Reject("COMMISSION")
+    elif m.kind == 4:
+        a, b = m.headers
+        if a["chain"] != m.chain_id or b["chain"] != m.chain_id:
+            raise Reject("EVIDENCE_CHAIN")
+        if (a["epoch"], a["author"]) != (b["epoch"], b["author"]):
+            raise Reject("EVIDENCE_AUTHOR")
+        if m.evidence_kind == 1:
+            if a["round"] != b["round"]:
+                raise Reject("EVIDENCE_ROUND")
+            if a["body"] == b["body"]:
+                raise Reject("EVIDENCE_SAME_HEADER")
+        else:
+            if a["exec"][:8] != b["exec"][:8]:
+                raise Reject("EVIDENCE_COMMIT_INDEX")
+            if a["exec"][8:] == b["exec"][8:]:
+                raise Reject("EVIDENCE_SAME_EXEC")
+
+
+def kind_record(m):
+    """1 if the move takes a record of its kind after the inputs' records."""
+    return m.kind in (2, 4) or m.kind == 3 and m.action != REGISTER
+
+
 def s_record_count(m):
-    if len(m.auths) != len(m.inputs):
+    if len(m.auths) != len(m.inputs) + kind_record(m):
         raise Reject("AUTH_COUNT")
+
+
+def key_of_suite(suite, key):
+    return suite in SUITES and SUITES[suite][2] and len(key) == SUITES[suite][0]
 
 
 def s_records(m):
     for auth, (unit, suite, _, _) in zip(m.auths, m.inputs):
-        if auth["kind"] != 1 or bytes.fromhex(auth["id"]) != unit or auth["suite"] != suite \
-                or auth["public_key"]:
+        if auth["kind"] != UNIT or bytes.fromhex(auth["id"]) != unit or auth["suite"] != suite \
+                or auth["public_key"] or auth["consensus_suite"] or auth["consensus_public_key"]:
             raise Reject("AUTH_MISMATCH")
         if not 1 <= int(auth["amount"]) <= MAX_AMOUNT:
             raise Reject("AUTH_AMOUNT")
+    if not kind_record(m):
+        return
+    a = m.auths[-1]
+    key, consensus_key = bytes.fromhex(a["public_key"]), bytes.fromhex(a["consensus_public_key"])
+    if m.kind == 2:
+        if a["kind"] != POSITION or bytes.fromhex(a["id"]) != m.position \
+                or a["suite"] != m.owner_suite or key or a["consensus_suite"] or consensus_key:
+            raise Reject("AUTH_MISMATCH")
+        if not 1 <= int(a["amount"]) <= MAX_AMOUNT:
+            raise Reject("AUTH_AMOUNT")
+    elif m.kind == 3:
+        if a["kind"] != VALIDATOR or bytes.fromhex(a["id"]) != m.validator \
+                or int(a["amount"]) != 0 or not key_of_suite(a["suite"], key) \
+                or not key_of_suite(a["consensus_suite"], consensus_key):
+            raise Reject("AUTH_MISMATCH")
+    else:
+        suite = m.headers[0]["suite"]
+        if a["kind"] != AUTHOR or bytes.fromhex(a["id"]) != ZERO or int(a["amount"]) != 0 \
+                or a["suite"] != 0 or bytes.fromhex(a["commitment"]) != ZERO or key \
+                or a["consensus_suite"] != suite or m.headers[1]["suite"] != suite \
+                or not key_of_suite(suite, consensus_key):
+            raise Reject("AUTH_MISMATCH")
+
+
+def s_record_signature(m):
+    if m.authorizer_suite != 0:
+        return
+    a = m.auths[-1]
+    suite = a["consensus_suite"] if m.action == ROTATE and m.role == 0 else a["suite"]
+    if len(m.last_signature) < SUITES[suite][1]:
+        raise Reject("TRUNCATED")
+    if len(m.last_signature) > SUITES[suite][1]:
+        raise Reject("TRAILING")
 
 
 def s_conservation(m):
-    if sum(int(a["amount"]) for a in m.auths) != sum(o[4] for o in m.outputs) + m.fee:
+    if m.inputs and sum(int(a["amount"]) for a in m.auths[:len(m.inputs)]) \
+            != sum(o[4] for o in m.outputs) + m.fee:
         raise Reject("CONSERVATION")
+
+
+def owner(chain, suite, nonce_hash, public_key):
+    return th("p2party/ledger/v2/owner", chain + bytes([suite]) + nonce_hash + sha512(public_key))
 
 
 def s_openings(m):
     for auth, (unit, suite, nonce_hash, public_key) in zip(m.auths, m.inputs):
-        opened = th("p2party/ledger/v2/owner", m.chain + bytes([suite]) + nonce_hash
-                    + hashlib.sha512(public_key).digest())
-        if opened != bytes.fromhex(auth["commitment"]):
+        if owner(m.chain, suite, nonce_hash, public_key) != bytes.fromhex(auth["commitment"]):
+            raise Reject("OPENING")
+    if not kind_record(m):
+        return
+    a = m.auths[-1]
+    if m.kind == 2:
+        if owner(m.chain, m.owner_suite, m.owner_nonce_hash, m.owner_key) \
+                != bytes.fromhex(a["commitment"]):
+            raise Reject("OPENING")
+    elif m.kind == 3:
+        key_hash = bytes.fromhex(a["commitment"])
+        if sha512(bytes.fromhex(a["public_key"])) != key_hash \
+                or validator_id(m.chain, a["suite"], key_hash) != bytes.fromhex(a["id"]):
             raise Reject("OPENING")
 
 
@@ -319,24 +568,34 @@ STEPS = [
     (11, "kind-enabled", ("KIND_DISABLED",), s_kind_enabled),
     (12, "kind-checked", ("KIND_UNSUPPORTED",), s_kind_supported),
     (13, "chain", ("CHAIN",), s_chain),
-    (14, "some-inputs", ("NO_INPUTS",), s_some_inputs),
-    (15, "some-outputs", ("NO_OUTPUTS",), s_some_outputs),
-    (16, "no-extra", ("EXTRA",), s_no_extra),
+    (14, "kind-inputs", ("NO_INPUTS", "KIND_INPUTS"), s_kind_inputs),
+    (15, "kind-outputs", ("NO_OUTPUTS", "KIND_OUTPUTS"), s_kind_outputs),
+    (16, "kind-extra", ("EXTRA",), s_kind_extra),
     (17, "lists", ("TRUNCATED", "SUITE_UNKNOWN", "SUITE_NOT_LEDGER", "OUTPUT_TYPE"), s_lists),
-    (18, "trailing", ("TRAILING",), s_trailing),
-    (19, "input-suites", ("SPEND_SUITE_DISABLED",), s_input_suites),
-    (20, "output-suites", ("SPEND_SUITE_DISABLED", "RECEIVE_SUITE_DISABLED"), s_output_suites),
-    (21, "amounts", ("AMOUNT", "AMOUNT_RULE"), s_amounts),
-    (22, "distinct-inputs", ("DUPLICATE_INPUT",), s_distinct_inputs),
-    (23, "distinct-outputs", ("DUPLICATE_OUTPUT",), s_distinct_outputs),
-    (24, "expiry-set", ("EXPIRY_ZERO",), s_expiry_set),
-    (25, "not-expired", ("EXPIRED",), s_not_expired),
-    (26, "expiry-near", ("EXPIRY_TOO_FAR",), s_expiry_near),
-    (27, "record-count", ("AUTH_COUNT",), s_record_count),
-    (28, "records", ("AUTH_MISMATCH", "AUTH_AMOUNT"), s_records),
-    (29, "conservation", ("CONSERVATION",), s_conservation),
-    (30, "openings", ("OPENING",), s_openings),
-    (31, "signatures", ("SIGNATURE", "PROVIDER"), s_signatures),
+    (18, "extra", ("EXTRA_LENGTH", "SUITE_UNKNOWN", "SUITE_NOT_LEDGER", "VALIDATOR_ACTION",
+                   "NO_INPUTS", "KIND_INPUTS", "KIND_OUTPUTS", "SIGNER_ROLE", "EVIDENCE_KIND",
+                   "EVIDENCE_HEADER"), s_extra),
+    (19, "witness", ("TRUNCATED",), s_witness),
+    (20, "trailing", ("TRAILING",), s_trailing),
+    (21, "input-suites", ("SPEND_SUITE_DISABLED",), s_input_suites),
+    (22, "output-suites", ("SPEND_SUITE_DISABLED", "RECEIVE_SUITE_DISABLED"), s_output_suites),
+    (23, "extra-suites", ("SPEND_SUITE_DISABLED", "RECEIVE_SUITE_DISABLED",
+                          "CONSENSUS_SUITE_DISABLED"), s_extra_suites),
+    (24, "amounts", ("AMOUNT", "AMOUNT_RULE"), s_amounts),
+    (25, "distinct-inputs", ("DUPLICATE_INPUT",), s_distinct_inputs),
+    (26, "distinct-outputs", ("DUPLICATE_OUTPUT",), s_distinct_outputs),
+    (27, "expiry-set", ("EXPIRY_ZERO",), s_expiry_set),
+    (28, "not-expired", ("EXPIRED",), s_not_expired),
+    (29, "expiry-near", ("EXPIRY_TOO_FAR",), s_expiry_near),
+    (30, "kind-rules", ("ENDPOINT", "COMMISSION", "EVIDENCE_CHAIN", "EVIDENCE_AUTHOR",
+                        "EVIDENCE_ROUND", "EVIDENCE_SAME_HEADER", "EVIDENCE_COMMIT_INDEX",
+                        "EVIDENCE_SAME_EXEC"), s_kind_rules),
+    (31, "record-count", ("AUTH_COUNT",), s_record_count),
+    (32, "records", ("AUTH_MISMATCH", "AUTH_AMOUNT"), s_records),
+    (33, "record-signature", ("TRUNCATED", "TRAILING"), s_record_signature),
+    (34, "conservation", ("CONSERVATION",), s_conservation),
+    (35, "openings", ("OPENING",), s_openings),
+    (36, "signatures", ("SIGNATURE", "PROVIDER"), s_signatures),
 ]
 
 
@@ -390,8 +649,9 @@ def main(path, header):
             failures.append(f"{name}: its code {code} is not the header's {v['expect']}")
         # Rejected vectors may carry a record for another unit on purpose.
         for auth in v["auths"] if code == 0 else []:
-            if bytes.fromhex(auth["id"]) != fixture_bytes("unit", auth["unit"], 64):
-                failures.append(f"{name}: a record's unit ID is not fixture_bytes(unit, u)")
+            label = {UNIT: "unit", POSITION: "position"}.get(auth["kind"])
+            if label and bytes.fromhex(auth["id"]) != fixture_bytes(label, auth["unit"], 64):
+                failures.append(f"{name}: a record's ID is not fixture_bytes({label}, u)")
         try:
             m = check(v["policy"], int(v["now_ms"]), v["auths"], wire)
         except Reject as reject:
@@ -412,6 +672,9 @@ def main(path, header):
             nonce = fixture_bytes("nonce", auth["unit"], 32)
             if hashlib.sha512(nonce).digest() != nonce_hash:
                 failures.append(f"{name}: an input's nonce hash is not SHA-512(fixture nonce)")
+        if m.kind == 2 and sha512(fixture_bytes("position nonce", v["auths"][-1]["unit"], 32)) \
+                != m.owner_nonce_hash:
+            failures.append(f"{name}: the owner's nonce hash is not SHA-512(fixture nonce)")
         want = {
             "kind": m.kind, "move_id": move_id.hex(),
             "witness_hash": th("p2party/ledger/v2/witness", m.witness).hex(),
@@ -432,8 +695,8 @@ def main(path, header):
           f"with all {len(document['vectors'])} vectors ({pairs} with two faults): "
           f"{accepted} accepted with the same identifiers, {signature_stage} rejected only "
           f"by their signature, every other rejection for its own reason; the chains, "
-          f"{len(document['keys'])} key seeds, unit IDs and nonce hashes are the "
-          f"documented derivations")
+          f"{len(document['keys'])} key seeds, unit and position IDs and nonce hashes "
+          f"are the documented derivations")
 
 
 if __name__ == "__main__":

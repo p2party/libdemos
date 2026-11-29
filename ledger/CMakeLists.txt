@@ -16,7 +16,7 @@ message(STATUS "Ledger verifier: OpenSSL ${OPENSSL_VERSION}")
 # --rules to print it. A change to any constant, table or vector changes
 # it; change it here, and in ledger/README.md, deliberately.
 set(DEMOS_LEDGER_RULES_DIGEST
-    "dbc8616a7d031b3f98af6702ce7a6b3796f10b2d261067cacc9c8402abff7c8a01ddbaec1c484a4563612d67be422fb9839e5c3f50e2166d492a0a8fda73c934")
+    "8da203c0ec75da7f6279683f2449abe69affd8b4634855ec217d0a12989fef66fe8e38fac7930fd1942a49c3e95479ba41661da2962fb9a49b6802e80a322b1d")
 
 # The rules digest covers the vectors file (demos_ledger_rules_digest), so
 # its SHA-512 is compiled in, and a changed file reconfigures.
@@ -31,7 +31,7 @@ file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/ledger_vectors_sha512.h
 
 set(DEMOS_LEDGER_SODIUM_SOURCES
     ${PROJECT_SOURCE_DIR}/libsodium/src/libsodium/crypto_hash/sha512/cp/hash_sha512_cp.c)
-set(DEMOS_LEDGER_SOURCES move.c sha512_wipe.c)
+set(DEMOS_LEDGER_SOURCES move.c kind_reclaim.c kind_validator.c kind_evidence.c sha512_wipe.c)
 set_source_files_properties(${DEMOS_LEDGER_SOURCES} PROPERTIES COMPILE_OPTIONS "${DEMOS_WARNING_FLAGS}")
 
 # Every ledger library compiles its sources and libsodium's SHA-512 as the
@@ -105,9 +105,10 @@ if(BUILD_TESTING)
                              DEMOS_LEDGER_VECTORS_FILE="${DEMOS_LEDGER_VECTORS}"
                              DEMOS_LEDGER_RULES_DIGEST_KAT="${DEMOS_LEDGER_RULES_DIGEST}")
   add_executable(ledger_sweep_test test/sweep_test.c)
-  target_link_libraries(ledger_sweep_test PRIVATE demos_ledger_signer)
+  target_link_libraries(ledger_sweep_test PRIVATE demos_ledger_signer demos_ledger_test_files)
   add_executable(ledger_threads_test test/threads_test.c)
-  target_link_libraries(ledger_threads_test PRIVATE demos_ledger_signer Threads::Threads)
+  target_link_libraries(ledger_threads_test PRIVATE demos_ledger_signer demos_ledger_test_files
+                        Threads::Threads)
 
   set(DEMOS_LEDGER_TEST_TARGETS demos_ledger_signer demos_ledger_test_files ledger_vectors_generate
       ledger_vectors_test ledger_move_test ledger_sweep_test ledger_threads_test)
@@ -130,9 +131,9 @@ if(BUILD_TESTING)
            COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/vectors/model.py
                    ${DEMOS_LEDGER_VECTORS} ${PROJECT_SOURCE_DIR}/include/demos_ledger.h)
   add_test(NAME ledger_move COMMAND ledger_move_test)
-  add_test(NAME ledger_bit_flips COMMAND ledger_sweep_test bit-flips)
-  add_test(NAME ledger_truncation COMMAND ledger_sweep_test truncation)
-  add_test(NAME ledger_threads COMMAND ledger_threads_test)
+  add_test(NAME ledger_bit_flips COMMAND ledger_sweep_test bit-flips ${DEMOS_LEDGER_VECTORS})
+  add_test(NAME ledger_truncation COMMAND ledger_sweep_test truncation ${DEMOS_LEDGER_VECTORS})
+  add_test(NAME ledger_threads COMMAND ledger_threads_test ${DEMOS_LEDGER_VECTORS})
   add_test(NAME ledger_cli_rules COMMAND demos-ledger --rules)
   set_tests_properties(ledger_cli_rules PROPERTIES
                        PASS_REGULAR_EXPRESSION "^${DEMOS_LEDGER_RULES_DIGEST}\n$")
