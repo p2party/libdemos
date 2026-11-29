@@ -5,14 +5,16 @@
  * takes, in the shape of the native worker's CHECK_MOVE request (without
  * its wire length):
  *
- *   chain ID 32 || spend suites u32 || receive suites u32 || kinds u32 ||
- *   amount rule u8 || max_expiry_ms u64 || now_ms u64 || n_auths u8 ||
+ *   chain ID 32 || spend suites u32 || receive suites u32 || consensus
+ *   suites u32 || kinds u32 || amount rule u8 || max_expiry_ms u64 ||
+ *   now_ms u64 || n_auths u8 ||
  *   n_auths * (kind u8 || id 64 || amount u64 || suite u8 || commitment 64
- *              || pk_len u16 || public key)
+ *              || pk_len u16 || public key || consensus suite u8
+ *              || cpk_len u16 || consensus public key)
  *   || wire (the rest)
  *
- * A record's public key points into the input; pk_len 0 is a record
- * without one (NULL, 0).
+ * A record's keys point into the input; a length of 0 is a record without
+ * that key (NULL, 0).
  */
 
 #include <string.h>
@@ -20,10 +22,11 @@
 #include "../../include/demos_ledger.h"
 
 #define FUZZ_INPUT_FIXED                                                       \
-  (DEMOS_LEDGER_CHAIN_ID_BYTES + 4 + 4 + 4 + 1 + 8 + 8 + 1)
-/* A record without its public key. */
+  (DEMOS_LEDGER_CHAIN_ID_BYTES + 4 + 4 + 4 + 4 + 1 + 8 + 8 + 1)
+/* A record without its keys, and the bytes before its consensus key. */
 #define FUZZ_INPUT_AUTH                                                        \
   (1 + DEMOS_LEDGER_HASH_BYTES + 8 + 1 + DEMOS_LEDGER_HASH_BYTES + 2)
+#define FUZZ_INPUT_CONSENSUS (1 + 2)
 #define FUZZ_INPUT_MAX_AUTHS 16
 
 struct fuzz_input
@@ -65,11 +68,12 @@ fuzz_input_read(const uint8_t *data, const size_t size, struct fuzz_input *in)
   size_t at = DEMOS_LEDGER_CHAIN_ID_BYTES;
   in->policy.spend_suites = (uint32_t)fuzz_load(&data[at], 4);
   in->policy.receive_suites = (uint32_t)fuzz_load(&data[at + 4], 4);
-  in->policy.kinds = (uint32_t)fuzz_load(&data[at + 8], 4);
-  in->policy.amount_rule = data[at + 12];
-  in->policy.max_expiry_ms = fuzz_load(&data[at + 13], 8);
-  in->now_ms = fuzz_load(&data[at + 21], 8);
-  in->n_auths = data[at + 29];
+  in->policy.consensus_suites = (uint32_t)fuzz_load(&data[at + 8], 4);
+  in->policy.kinds = (uint32_t)fuzz_load(&data[at + 12], 4);
+  in->policy.amount_rule = data[at + 16];
+  in->policy.max_expiry_ms = fuzz_load(&data[at + 17], 8);
+  in->now_ms = fuzz_load(&data[at + 25], 8);
+  in->n_auths = data[at + 33];
   at = FUZZ_INPUT_FIXED;
   if (in->n_auths > FUZZ_INPUT_MAX_AUTHS) return 0;
   for (size_t i = 0; i < in->n_auths; i++)
@@ -90,6 +94,14 @@ fuzz_input_read(const uint8_t *data, const size_t size, struct fuzz_input *in)
     a->public_key = pk_len ? &data[at] : NULL;
     a->public_key_len = pk_len;
     at += pk_len;
+    if (size - at < FUZZ_INPUT_CONSENSUS) return 0;
+    a->consensus_suite = data[at];
+    const size_t cpk_len = (size_t)fuzz_load(&data[at + 1], 2);
+    at += FUZZ_INPUT_CONSENSUS;
+    if (size - at < cpk_len) return 0;
+    a->consensus_public_key = cpk_len ? &data[at] : NULL;
+    a->consensus_public_key_len = cpk_len;
+    at += cpk_len;
   }
   in->wire = &data[at];
   in->wire_len = size - at;
@@ -102,7 +114,8 @@ fuzz_input_size(const struct fuzz_input *in)
 {
   size_t len = FUZZ_INPUT_FIXED + in->wire_len;
   for (size_t i = 0; i < in->n_auths; i++)
-    len += FUZZ_INPUT_AUTH + in->auths[i].public_key_len;
+    len += FUZZ_INPUT_AUTH + in->auths[i].public_key_len + FUZZ_INPUT_CONSENSUS
+           + in->auths[i].consensus_public_key_len;
   return len;
 }
 
@@ -114,11 +127,12 @@ fuzz_input_write(const struct fuzz_input *in, uint8_t *out)
   size_t at = DEMOS_LEDGER_CHAIN_ID_BYTES;
   fuzz_store(&out[at], 4, in->policy.spend_suites);
   fuzz_store(&out[at + 4], 4, in->policy.receive_suites);
-  fuzz_store(&out[at + 8], 4, in->policy.kinds);
-  out[at + 12] = in->policy.amount_rule;
-  fuzz_store(&out[at + 13], 8, in->policy.max_expiry_ms);
-  fuzz_store(&out[at + 21], 8, in->now_ms);
-  out[at + 29] = (uint8_t)in->n_auths;
+  fuzz_store(&out[at + 8], 4, in->policy.consensus_suites);
+  fuzz_store(&out[at + 12], 4, in->policy.kinds);
+  out[at + 16] = in->policy.amount_rule;
+  fuzz_store(&out[at + 17], 8, in->policy.max_expiry_ms);
+  fuzz_store(&out[at + 25], 8, in->now_ms);
+  out[at + 33] = (uint8_t)in->n_auths;
   at = FUZZ_INPUT_FIXED;
   for (size_t i = 0; i < in->n_auths; i++)
   {
@@ -135,6 +149,12 @@ fuzz_input_write(const struct fuzz_input *in, uint8_t *out)
     if (a->public_key_len > 0)
       memcpy(&out[at], a->public_key, a->public_key_len);
     at += a->public_key_len;
+    out[at] = a->consensus_suite;
+    fuzz_store(&out[at + 1], 2, a->consensus_public_key_len);
+    at += FUZZ_INPUT_CONSENSUS;
+    if (a->consensus_public_key_len > 0)
+      memcpy(&out[at], a->consensus_public_key, a->consensus_public_key_len);
+    at += a->consensus_public_key_len;
   }
   memcpy(&out[at], in->wire, in->wire_len);
   return at + in->wire_len;

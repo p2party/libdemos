@@ -36,7 +36,7 @@ struct json_parser
   const char *at, *end;
 };
 
-static void
+static inline void
 json_free(struct json *node)
 {
   while (node != NULL)
@@ -48,7 +48,7 @@ json_free(struct json *node)
   }
 }
 
-static void
+static inline void
 json_space(struct json_parser *p)
 {
   while (
@@ -58,7 +58,7 @@ json_space(struct json_parser *p)
 }
 
 /* A string's characters, after its opening quote. */
-static int
+static inline int
 json_string(struct json_parser *p, const char **text, size_t *len)
 {
   if (p->at >= p->end || *p->at != '"') return 0;
@@ -75,9 +75,9 @@ json_string(struct json_parser *p, const char **text, size_t *len)
   return 1;
 }
 
-static struct json *json_value(struct json_parser *p, int depth);
+static inline struct json *json_value(struct json_parser *p, int depth);
 
-static struct json *
+static inline struct json *
 json_list(struct json_parser *p, const int depth, const int object)
 {
   struct json *node = calloc(1, sizeof *node), **last = NULL;
@@ -128,7 +128,7 @@ json_list(struct json_parser *p, const int depth, const int object)
   return NULL;
 }
 
-static struct json *
+static inline struct json *
 json_value(struct json_parser *p, const int depth)
 {
   struct json *node = NULL;
@@ -172,7 +172,7 @@ json_value(struct json_parser *p, const int depth)
   return NULL;
 }
 
-static struct json *
+static inline struct json *
 json_parse(const char *text, const size_t len)
 {
   struct json_parser p = { text, text + len };
@@ -187,7 +187,7 @@ json_parse(const char *text, const size_t len)
   return root;
 }
 
-static const struct json *
+static inline const struct json *
 json_get(const struct json *object, const char *key)
 {
   if (object == NULL || object->type != JSON_OBJECT) return NULL;
@@ -197,7 +197,7 @@ json_get(const struct json *object, const char *key)
   return NULL;
 }
 
-static size_t
+static inline size_t
 json_count(const struct json *array)
 {
   size_t n = 0;
@@ -207,7 +207,7 @@ json_count(const struct json *array)
   return n;
 }
 
-static const struct json *
+static inline const struct json *
 json_item(const struct json *array, size_t i)
 {
   if (array == NULL || array->type != JSON_ARRAY) return NULL;
@@ -217,7 +217,7 @@ json_item(const struct json *array, size_t i)
   return m;
 }
 
-static int
+static inline int
 json_hex_digit(const char c)
 {
   if (c >= '0' && c <= '9') return c - '0';
@@ -226,7 +226,7 @@ json_hex_digit(const char c)
 }
 
 /* A string of exactly 2 * len lowercase hexadecimal digits, into out. */
-static int
+static inline int
 json_hex(const struct json *s, uint8_t *out, const size_t len)
 {
   if (s == NULL || s->type != JSON_STRING || s->len != 2 * len) return 0;
@@ -242,7 +242,7 @@ json_hex(const struct json *s, uint8_t *out, const size_t len)
 
 /* A hexadecimal string into a new buffer of exactly its length (at least 1
  * byte is allocated, so that an empty string has a buffer). */
-static uint8_t *
+static inline uint8_t *
 json_hex_alloc(const struct json *s, size_t *len)
 {
   if (s == NULL || s->type != JSON_STRING || s->len % 2 != 0) return NULL;
@@ -257,7 +257,7 @@ json_hex_alloc(const struct json *s, size_t *len)
 }
 
 /* A decimal string (the vectors write 64-bit values as strings). */
-static int
+static inline int
 json_u64(const struct json *s, uint64_t *value)
 {
   if (s == NULL || s->type != JSON_STRING || s->len == 0 || s->len > 20)
@@ -274,7 +274,7 @@ json_u64(const struct json *s, uint64_t *value)
   return 1;
 }
 
-static long long
+static inline long long
 json_int(const struct json *n)
 {
   return n != NULL && n->type == JSON_NUMBER ? n->number : -1000000;

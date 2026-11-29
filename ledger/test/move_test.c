@@ -16,6 +16,7 @@
 #include "codes.h"
 #include "files.h"
 #include "fixtures.h"
+#include "json.h"
 
 #define HASH DEMOS_LEDGER_HASH_BYTES
 #define CAPACITY (DEMOS_LEDGER_MAX_WIRE_BYTES + 4096)
@@ -170,16 +171,20 @@ check_rules_digest(void)
   put_n(&e, 1, DEMOS_LEDGER_MAGIC_0);
   put_n(&e, 1, DEMOS_LEDGER_MAGIC_1);
   put_n(&e, 1, DEMOS_LEDGER_FORMAT_VERSION);
-  put_n(&e, 1, 5);
+  put_n(&e, 1, 7);
   put_text(&e, DEMOS_LEDGER_TAG_MOVE_ID);
   put_text(&e, DEMOS_LEDGER_TAG_WITNESS);
   put_text(&e, DEMOS_LEDGER_TAG_OUTPUT_ID);
   put_text(&e, DEMOS_LEDGER_TAG_OWNER);
+  put_text(&e, DEMOS_LEDGER_TAG_VALIDATOR_ID);
+  put_text(&e, DEMOS_LEDGER_TAG_BLOCK);
   put_text(&e, DEMOS_LEDGER_STATEMENT_TAG);
   put_n(&e, 1, DEMOS_LEDGER_STATEMENT_VERSION);
   put_n(&e, 8, DEMOS_LEDGER_STATEMENT_IDENTITIES);
-  put_n(&e, 1, 1);
+  put_n(&e, 1, 3);
   put_text(&e, DEMOS_LEDGER_CONTEXT_MOVE);
+  put_text(&e, DEMOS_LEDGER_CONTEXT_ROTATE);
+  put_text(&e, DEMOS_LEDGER_CONTEXT_BLOCK);
   put_n(&e, 1, DEMOS_LEDGER_SUITES);
   for (size_t s = 0; s < DEMOS_LEDGER_SUITES; s++)
   {
@@ -189,18 +194,41 @@ check_rules_digest(void)
     put_n(&e, 2, suites[s].signature);
     put_n(&e, 1, (uint64_t)suites[s].in_moves);
   }
+  /* The kinds table as the header documents it: checked, the input and
+   * output counts and the longest extra data (step 16). */
+  static const struct
+  {
+    unsigned checked, min_in, max_in, min_out, max_out, max_extra;
+  } kinds[DEMOS_LEDGER_KINDS] = {
+    { 1, 1, 8, 1, 16, 0 },    { 1, 0, 0, 0, 0, 2786 }, { 1, 0, 8, 0, 16, 5449 },
+    { 1, 0, 0, 0, 0, 16384 }, { 0, 0, 0, 0, 0, 0 },    { 0, 0, 0, 0, 0, 0 },
+    { 0, 0, 0, 0, 0, 0 },     { 0, 0, 0, 0, 0, 0 },    { 0, 0, 0, 0, 0, 0 },
+  };
+  static const unsigned actions[DEMOS_LEDGER_ACTIONS][4]
+      = { { 1, 8, 0, 16 }, { 0, 0, 0, 0 }, { 1, 8, 0, 16 }, { 0, 0, 0, 0 } };
   put_n(&e, 1, DEMOS_LEDGER_KINDS);
   for (unsigned k = 1; k <= DEMOS_LEDGER_KINDS; k++)
   {
-    const int transfer = k == DEMOS_LEDGER_KIND_TRANSFER;
     put_n(&e, 1, k);
-    put_n(&e, 1, (uint64_t)transfer);
-    put_n(&e, 1, (uint64_t)transfer);
-    put_n(&e, 1, transfer ? DEMOS_LEDGER_MAX_INPUTS : 0);
-    put_n(&e, 1, (uint64_t)transfer);
-    put_n(&e, 1, transfer ? DEMOS_LEDGER_MAX_OUTPUTS : 0);
-    put_n(&e, 2, 0);
+    put_n(&e, 1, kinds[k - 1].checked);
+    put_n(&e, 1, kinds[k - 1].min_in);
+    put_n(&e, 1, kinds[k - 1].max_in);
+    put_n(&e, 1, kinds[k - 1].min_out);
+    put_n(&e, 1, kinds[k - 1].max_out);
+    put_n(&e, 2, kinds[k - 1].max_extra);
   }
+  put_n(&e, 1, DEMOS_LEDGER_ACTIONS);
+  for (unsigned a = 1; a <= DEMOS_LEDGER_ACTIONS; a++)
+  {
+    put_n(&e, 1, a);
+    for (unsigned i = 0; i < 4; i++)
+      put_n(&e, 1, actions[a - 1][i]);
+  }
+  put_n(&e, 1, 4);
+  put_n(&e, 1, DEMOS_LEDGER_AUTH_UNIT);
+  put_n(&e, 1, DEMOS_LEDGER_AUTH_POSITION);
+  put_n(&e, 1, DEMOS_LEDGER_AUTH_VALIDATOR);
+  put_n(&e, 1, DEMOS_LEDGER_AUTH_AUTHOR);
   put_n(&e, 2, DEMOS_LEDGER_HEADER_BYTES);
   put_n(&e, 2, DEMOS_LEDGER_INPUT_FIXED_BYTES);
   put_n(&e, 2, DEMOS_LEDGER_UNIT_OUTPUT_BYTES);
@@ -211,6 +239,14 @@ check_rules_digest(void)
   put_n(&e, 4, DEMOS_LEDGER_MAX_WIRE_BYTES);
   put_n(&e, 8, DEMOS_LEDGER_MAX_AMOUNT);
   put_n(&e, 8, DEMOS_LEDGER_MAX_EXPIRY_MS);
+  put_n(&e, 1, DEMOS_LEDGER_MAX_ENDPOINT_BYTES);
+  put_n(&e, 2, DEMOS_LEDGER_MAX_COMMISSION_BPS);
+  put_n(&e, 1, DEMOS_LEDGER_BLOCK_VERSION);
+  put_n(&e, 2, DEMOS_LEDGER_BLOCK_HEADER_FIXED_BYTES);
+  put_n(&e, 2, DEMOS_LEDGER_BLOCK_PARENT_BYTES);
+  put_n(&e, 4, DEMOS_LEDGER_MAX_PAYLOAD_BYTES);
+  put_n(&e, 2, DEMOS_LEDGER_MAX_BLOCK_MOVES);
+  put_n(&e, 1, 2);
   put_n(&e, 1, 3);
   put_n(&e, 1, DEMOS_LEDGER_AMOUNT_ANY);
   put_n(&e, 1, DEMOS_LEDGER_AMOUNT_POWER_OF_TWO);
@@ -377,6 +413,308 @@ check_statement_layout(void)
         "the same bytes as the core library's, and a move signed over it "
         "with context p2party/ledger/v2/move is accepted",
         DEMOS_LEDGER_STATEMENT_TAG);
+}
+
+/* The statement written out from the header's documentation, signed with a
+ * context string: TH(demos/proof/v2, u8 2 || chain ID || u8 suite ||
+ * current || previous || u64 1 || move ID || u64 expiry). */
+static size_t
+sign_statement_here(const demos_ledger_test_key *key, const char *context,
+                    const uint8_t chain[DEMOS_LEDGER_CHAIN_ID_BYTES],
+                    const uint8_t current[HASH], const uint8_t previous[HASH],
+                    const uint8_t move_id[HASH], const uint64_t expiry,
+                    uint8_t *out, const size_t capacity)
+{
+  uint8_t s[1 + DEMOS_LEDGER_CHAIN_ID_BYTES + 1 + HASH + HASH + 8 + HASH + 8];
+  uint8_t statement[HASH];
+  size_t at = 0, written = 0;
+
+  s[at++] = 2;
+  memcpy(&s[at], chain, DEMOS_LEDGER_CHAIN_ID_BYTES);
+  at += DEMOS_LEDGER_CHAIN_ID_BYTES;
+  s[at++] = key->suite;
+  memcpy(&s[at], current, HASH);
+  at += HASH;
+  memcpy(&s[at], previous, HASH);
+  at += HASH;
+  store(&s[at], 8, 1);
+  at += 8;
+  memcpy(&s[at], move_id, HASH);
+  at += HASH;
+  store(&s[at], 8, expiry);
+  at += 8;
+  th(DEMOS_LEDGER_STATEMENT_TAG, s, at, statement);
+  return demos_ledger_test_sign(key, context, 0, statement, out, capacity,
+                                &written)
+             ? written
+             : 0;
+}
+
+/* The validator ID written out: TH(validator-id, chain ID || u8 suite ||
+ * SHA-512(key)), through OpenSSL's SHA-512. */
+static void
+validator_id_here(const uint8_t chain[DEMOS_LEDGER_CHAIN_ID_BYTES],
+                  const demos_ledger_test_key *key, uint8_t out[HASH])
+{
+  uint8_t m[DEMOS_LEDGER_CHAIN_ID_BYTES + 1 + HASH];
+
+  memcpy(m, chain, DEMOS_LEDGER_CHAIN_ID_BYTES);
+  m[DEMOS_LEDGER_CHAIN_ID_BYTES] = key->suite;
+  demos_ledger_test_sha512(key->public_key, key->public_key_len,
+                           &m[DEMOS_LEDGER_CHAIN_ID_BYTES + 1]);
+  th("p2party/ledger/v2/validator-id", m, sizeof m, out);
+}
+
+/* A register, a rotate of signer_role 0 and an equivocation, each built
+ * here from the layouts the header documents and signed over statements
+ * and messages written out here: each is accepted. */
+static void
+check_kind_layouts(void)
+{
+  struct move *m = &moves[0];
+  const demos_ledger_test_key *operator_key
+      = &keys[DEMOS_LEDGER_SUITE_ML_DSA_65][FIXTURE_OPERATOR];
+  const demos_ledger_test_key *consensus_key
+      = &keys[DEMOS_LEDGER_SUITE_ML_DSA_65][FIXTURE_CONSENSUS];
+  static const uint8_t zero[HASH];
+  static uint8_t extra[FIXTURE_EXTRA_CAPACITY];
+  uint8_t id[HASH], internal_id[HASH], move_id[HASH], key_hash[HASH];
+  demos_ledger_result r;
+
+  /* register: one input pays the fee; the operator signs with previous =
+   * 64 zero bytes. */
+  memset(m, 0, sizeof *m);
+  fixture_body(&m->body, 1000);
+  m->body.kind = DEMOS_LEDGER_KIND_VALIDATOR;
+  fixture_input(&m->body, 0, &keys[1][FIXTURE_OWNER], 90, 2 * COIN,
+                m->commitments[0], &m->auths[0]);
+  m->signers[0] = &keys[1][FIXTURE_OWNER];
+  m->body.n_inputs = 1;
+  fixture_unit_output(&m->body, 0, DEMOS_LEDGER_SUITE_ML_DSA_65, 91,
+                      2 * COIN - 1000);
+  m->body.n_outputs = 1;
+  {
+    const char endpoint[] = "https://validator.example";
+    demos_ledger_test_validator x;
+    memset(&x, 0, sizeof x);
+    x.action = DEMOS_LEDGER_ACTION_REGISTER;
+    x.operator_suite = operator_key->suite;
+    x.operator_public_key = operator_key->public_key;
+    x.operator_public_key_len = operator_key->public_key_len;
+    x.for_epoch = 3;
+    x.consensus_suite = consensus_key->suite;
+    x.consensus_public_key = consensus_key->public_key;
+    x.consensus_public_key_len = consensus_key->public_key_len;
+    x.endpoint = (const uint8_t *)endpoint;
+    x.endpoint_len = sizeof endpoint - 1;
+    m->body.extra = extra;
+    m->body.extra_len
+        = demos_ledger_test_encode_validator(&x, extra, sizeof extra);
+  }
+  m->policy = fixture_policy(0, DEMOS_LEDGER_TESTNET2_SPEND_SUITES);
+  m->now_ms = FIXTURE_NOW_MS;
+  validator_id_here(m->body.chain_id, operator_key, id);
+  demos_ledger_test_sha512(operator_key->public_key,
+                           operator_key->public_key_len, key_hash);
+  demos_ledger_validator_id(m->body.chain_id, operator_key->suite, key_hash,
+                            internal_id);
+  m->len = demos_ledger_test_sign_move(&m->body, m->signers,
+                                       (const uint8_t (*)[HASH])m->commitments,
+                                       NULL, m->wire, sizeof m->wire);
+  const size_t body_len = m->len - DEMOS_LEDGER_ML_DSA_65_SIGNATURE_BYTES;
+  th(DEMOS_LEDGER_TAG_MOVE_ID, m->wire, body_len, move_id);
+  m->len += sign_statement_here(
+      operator_key, "p2party/ledger/v2/move", m->body.chain_id, id, zero,
+      move_id, m->body.expiry_ms, &m->wire[m->len], sizeof m->wire - m->len);
+  const int registered = demos_ledger_check_move(
+      &m->policy, m->auths, 1, m->wire, m->len, m->now_ms, &r);
+  CHECK(memcmp(id, internal_id, HASH) == 0 && registered == 0
+            && m->body.extra_len == 1 + 1 + 1952 + 4 + 1 + 1952 + 1 + 25 + 2,
+        "a register is the action, operator key, for_epoch, consensus key, "
+        "endpoint and commission; its validator ID is TH(validator-id, chain "
+        "ID || suite || SHA-512(operator key)); signed by the operator over "
+        "current = that ID and previous = 64 zero bytes, it is accepted (%s)",
+        code_name(registered));
+
+  /* rotate, signer_role 0: the consensus key signs with the rotate
+   * context, current = previous = the validator ID. */
+  memset(m, 0, sizeof *m);
+  fixture_body(&m->body, 0);
+  m->body.kind = DEMOS_LEDGER_KIND_VALIDATOR;
+  validator_id_here(m->body.chain_id, operator_key, id);
+  {
+    demos_ledger_test_validator x;
+    memset(&x, 0, sizeof x);
+    x.action = DEMOS_LEDGER_ACTION_ROTATE;
+    memcpy(x.validator_id, id, HASH);
+    x.signer_role = 0;
+    x.for_epoch = 4;
+    x.consensus_suite = DEMOS_LEDGER_SUITE_ML_DSA_65;
+    x.consensus_public_key = keys[1][FIXTURE_OTHER].public_key;
+    x.consensus_public_key_len = keys[1][FIXTURE_OTHER].public_key_len;
+    m->body.extra = extra;
+    m->body.extra_len
+        = demos_ledger_test_encode_validator(&x, extra, sizeof extra);
+  }
+  fixture_validator_record(&m->auths[0], m->body.chain_id, operator_key,
+                           consensus_key);
+  m->policy = fixture_policy(0, DEMOS_LEDGER_TESTNET2_SPEND_SUITES);
+  m->len = demos_ledger_test_encode_body(&m->body, m->wire, sizeof m->wire);
+  th(DEMOS_LEDGER_TAG_MOVE_ID, m->wire, m->len, move_id);
+  m->len += sign_statement_here(
+      consensus_key, "p2party/consensus/v2/rotate", m->body.chain_id, id, id,
+      move_id, m->body.expiry_ms, &m->wire[m->len], sizeof m->wire - m->len);
+  const int rotated = demos_ledger_check_move(&m->policy, m->auths, 1, m->wire,
+                                              m->len, FIXTURE_NOW_MS, &r);
+  CHECK(rotated == 0 && m->len == 5388,
+        "a rotate of signer_role 0, signed by the current consensus key over "
+        "current = previous = the validator ID with the context "
+        "p2party/consensus/v2/rotate, is accepted (%s), and is %zu bytes, the "
+        "design's 5,388",
+        code_name(rotated), m->len);
+
+  /* equivocation: each header signed over TH(p2party/consensus/v2/block,
+   * body) with that context string. */
+  memset(m, 0, sizeof *m);
+  fixture_body(&m->body, 0);
+  m->body.kind = DEMOS_LEDGER_KIND_EVIDENCE;
+  {
+    static uint8_t headers[2][8192];
+    size_t lens[2];
+    for (size_t i = 0; i < 2; i++)
+    {
+      demos_ledger_test_header h;
+      uint8_t message[HASH];
+      size_t written = 0;
+      memset(&h, 0, sizeof h);
+      h.version = 2;
+      memcpy(h.chain_id, m->body.chain_id, DEMOS_LEDGER_CHAIN_ID_BYTES);
+      h.epoch = 9;
+      h.round = 12;
+      h.author = 1;
+      h.suite = consensus_key->suite;
+      h.payload_length = (uint32_t)(100 + i);
+      lens[i] = demos_ledger_test_encode_header(&h, headers[i], 8192);
+      th("p2party/consensus/v2/block", headers[i], lens[i], message);
+      demos_ledger_test_sign(consensus_key, "p2party/consensus/v2/block", 0,
+                             message, &headers[i][lens[i]], 8192 - lens[i],
+                             &written);
+      lens[i] += written;
+    }
+    m->body.extra = extra;
+    m->body.extra_len = demos_ledger_test_encode_evidence(
+        1, headers[0], lens[0], headers[1], lens[1], extra, sizeof extra);
+    CHECK(lens[0] == 398 + 3309 && lens[1] == lens[0],
+          "a block header with no parent is 398 bytes and its ML-DSA-65 "
+          "signature 3,309");
+  }
+  fixture_author_record(&m->auths[0], consensus_key);
+  m->policy = fixture_policy(0, DEMOS_LEDGER_TESTNET2_SPEND_SUITES);
+  m->len = demos_ledger_test_encode_body(&m->body, m->wire, sizeof m->wire);
+  const int proven = demos_ledger_check_move(&m->policy, m->auths, 1, m->wire,
+                                             m->len, FIXTURE_NOW_MS, &r);
+  CHECK(proven == 0 && r.kind == DEMOS_LEDGER_KIND_EVIDENCE
+            && r.body_len == m->len,
+        "an equivocation whose headers are signed over TH(p2party/consensus"
+        "/v2/block, body) with that context string is accepted, and has no "
+        "witness (%s)",
+        code_name(proven));
+}
+
+/* The endpoint rules of the header, byte by byte. */
+static void
+check_endpoint_rules(void)
+{
+  static const struct
+  {
+    const char *endpoint;
+    size_t len;
+    int valid;
+  } cases[] = {
+    { "https://a", 0, 1 },
+    { "https://a.example:8443/x?y=z", 0, 1 },
+    { "https://[2001:db8::1]:443/", 0, 1 },
+    { "https://h/@user", 0, 1 },
+    { "https://h?#", 0, 0 },
+    { "https://", 0, 0 },
+    { "https:/", 0, 0 },
+    { "https:/a", 0, 0 },
+    { "https://:1", 0, 0 },
+    { "https:///", 0, 0 },
+    { "https://?", 0, 0 },
+    { "https://u@h", 0, 0 },
+    { "https://h#", 0, 0 },
+    { "https://h ", 0, 0 },
+    { "https://h\x7f", 0, 0 },
+    { "https://h\x20", 0, 0 },
+    { "https://h\x21", 0, 1 },
+    { "https://h\x7e", 0, 1 },
+    { "https://h\x80", 0, 0 },
+    { "Https://h", 0, 0 },
+    { "https:\\\\h", 0, 0 },
+    { "", 0, 0 },
+  };
+  size_t right = 0;
+  for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++)
+  {
+    const size_t len = cases[i].len ? cases[i].len : strlen(cases[i].endpoint);
+    right
+        += demos_ledger_endpoint_valid((const uint8_t *)cases[i].endpoint, len)
+           == cases[i].valid;
+  }
+  uint8_t longest[DEMOS_LEDGER_MAX_ENDPOINT_BYTES + 1];
+  memset(longest, 'a', sizeof longest);
+  memcpy(longest, "https://", 8);
+  const int at_200 = demos_ledger_endpoint_valid(longest, 200);
+  const int at_201 = demos_ledger_endpoint_valid(longest, 201);
+  CHECK(right == sizeof cases / sizeof cases[0] && at_200 && !at_201,
+        "the endpoint rules hold for %zu of %zu cases, and an endpoint of 200 "
+        "bytes is allowed and one of 201 refused",
+        right, sizeof cases / sizeof cases[0]);
+}
+
+/* Records with a field their kind does not use, and policies with a
+ * consensus suite no move may use. */
+static void
+check_records_and_policies(void)
+{
+  struct move *m = &moves[0];
+  demos_ledger_result r;
+
+  simple(m, DEMOS_LEDGER_SUITE_ML_DSA_65, 8);
+  const int signed_ok = sign(m, NULL);
+  m->auths[0].consensus_suite = DEMOS_LEDGER_SUITE_ML_DSA_65;
+  const int suite_only = check(m, &r);
+  m->auths[0].consensus_public_key = keys[1][FIXTURE_CONSENSUS].public_key;
+  m->auths[0].consensus_public_key_len
+      = keys[1][FIXTURE_CONSENSUS].public_key_len;
+  const int keyed = check(m, &r);
+  memset(&m->auths[0].consensus_suite, 0, 1);
+  m->auths[0].consensus_public_key = NULL;
+  m->auths[0].consensus_public_key_len = 0;
+  CHECK(signed_ok && suite_only == DEMOS_LEDGER_E_AUTH_MISMATCH
+            && keyed == DEMOS_LEDGER_E_AUTH_MISMATCH && check(m, &r) == 0,
+        "a unit record with a consensus suite (%s), or a consensus key too "
+        "(%s), is refused",
+        code_name(suite_only), code_name(keyed));
+
+  demos_ledger_policy policy = m->policy;
+  policy.consensus_suites |= DEMOS_LEDGER_SUITE_BIT(5);
+  const int five = demos_ledger_check_move(&policy, m->auths, 1, m->wire,
+                                           m->len, m->now_ms, &r);
+  policy = m->policy;
+  policy.consensus_suites |= DEMOS_LEDGER_SUITE_BIT(6);
+  const int six = demos_ledger_check_move(&policy, m->auths, 1, m->wire, m->len,
+                                          m->now_ms, &r);
+  policy = m->policy;
+  policy.consensus_suites = DEMOS_LEDGER_MOVE_SUITES;
+  const int all = demos_ledger_check_move(&policy, m->auths, 1, m->wire, m->len,
+                                          m->now_ms, &r);
+  CHECK(five == DEMOS_LEDGER_E_POLICY && six == DEMOS_LEDGER_E_POLICY
+            && all == 0,
+        "a policy that enables suite 5 (%s) or 6 (%s) for consensus is "
+        "invalid; one that enables suites 1 to 4 is valid (%s)",
+        code_name(five), code_name(six), code_name(all));
 }
 
 /* Hedged re-signing changes the signatures, not the move. */
@@ -603,6 +941,46 @@ check_purity(void)
         code_name(bad), code_name(good));
 }
 
+/* What the decoder reads of every accepted vector, encoded again from its
+ * fields by the helper the fuzz oracle uses, is the wire's body. */
+static void
+check_vector_round_trips(void)
+{
+  static uint8_t encoded[DEMOS_LEDGER_MAX_WIRE_BYTES];
+  static uint8_t extra[FIXTURE_EXTRA_CAPACITY];
+  size_t len = 0, accepted = 0, same = 0;
+  char *text = test_read_file(DEMOS_LEDGER_VECTORS_FILE, &len);
+  struct json *root = text ? json_parse(text, len) : NULL;
+  const struct json *list = json_get(root, "vectors");
+  unsigned kinds = 0;
+
+  for (size_t i = 0; i < json_count(list); i++)
+  {
+    const struct json *v = json_item(list, i);
+    if (json_int(json_get(v, "code")) != 0) continue;
+    size_t wire_len = 0;
+    uint8_t *wire = json_hex_alloc(json_get(v, "wire"), &wire_len);
+    demos_ledger_decoded d;
+    demos_ledger_test_body body;
+    accepted++;
+    if (wire != NULL && demos_ledger_decode(wire, wire_len, &d) == 0
+        && fixture_body_from_decoded(&d, &body, extra))
+    {
+      const size_t n
+          = demos_ledger_test_encode_body(&body, encoded, sizeof encoded);
+      if (n == d.body_len && memcmp(encoded, wire, n) == 0) same++;
+      kinds |= 1u << d.kind;
+    }
+    free(wire);
+  }
+  json_free(root);
+  free(text);
+  CHECK(accepted > 0 && same == accepted && kinds == 0x1e,
+        "each of the %zu accepted vectors (kinds 1 to 4), decoded and encoded "
+        "again from its fields, is its wire's body (%zu)",
+        accepted, same);
+}
+
 /* What the decoder reads, encoded again, is the body. */
 static void
 check_round_trip(void)
@@ -613,8 +991,9 @@ check_round_trip(void)
   simple(m, DEMOS_LEDGER_SUITE_ML_DSA_87, 7);
   const int signed_ok = sign(m, NULL);
   const int decoded = demos_ledger_decode(m->wire, m->len, &d) == 0;
+  static uint8_t extra[FIXTURE_EXTRA_CAPACITY];
   memset(again, 0, sizeof *again);
-  fixture_body_from_decoded(&d, &again->body);
+  fixture_body_from_decoded(&d, &again->body, extra);
   const size_t len = demos_ledger_test_encode_body(&again->body, again->wire,
                                                    sizeof again->wire);
   CHECK(signed_ok && decoded && len == d.body_len
@@ -635,7 +1014,7 @@ check_codes(void)
       distinct = distinct
                  && demos_ledger_codes[i].code != demos_ledger_codes[j].code;
   }
-  CHECK(distinct && DEMOS_LEDGER_CODE_COUNT == 37,
+  CHECK(distinct && DEMOS_LEDGER_CODE_COUNT == 53,
         "the %zu results are distinct, and every error is negative",
         (size_t)DEMOS_LEDGER_CODE_COUNT);
 }
@@ -661,6 +1040,10 @@ main(void)
   check_expiry_arithmetic();
   check_purity();
   check_round_trip();
+  check_vector_round_trips();
+  check_kind_layouts();
+  check_endpoint_rules();
+  check_records_and_policies();
 
   for (uint8_t s = 1; s <= DEMOS_LEDGER_SUITES; s++)
     for (uint32_t k = 0; k < FIXTURE_KEYS_PER_SUITE; k++)

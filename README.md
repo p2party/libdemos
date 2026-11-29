@@ -8,9 +8,9 @@ The code has not undergone any external security audits yet. Use at your own ris
 
 ## The P2PARTY ledger's move verifier
 
-The optional ledger library (`ledger/`, `include/demos_ledger.h`) is the stateless verifier of the P2PARTY ledger's moves, format version 2, for Testnet 2. It checks a move's encoding, its network, suites, amounts, conservation and expiry. It also checks that each spender's public key opens the owner commitment of the unit it spends, and verifies each spender's ML-DSA or SLH-DSA signature over libdemos's ownership-proof statement. Whether the inputs are unspent, and everything else that needs ledger state, stays with the node. Testnet 1's transfer format is gone. The voting, encryption and Merkle APIs also changed their formats in 0.3.0. [Changes](CHANGELOG.md)
+The optional ledger library (`ledger/`, `include/demos_ledger.h`) is the stateless verifier of the P2PARTY ledger's moves, format version 2, for Testnet 2: transfers, reclaims of bonded positions, validator registrations, key rotations, endpoint changes and retirements, and evidence of equivocation. It checks a move's encoding, its network, suites, amounts, conservation and expiry. It also checks that each authorizer's key opens the commitment or the validator ID the caller's record gives, and verifies each ML-DSA or SLH-DSA signature over libdemos's ownership-proof statement, and each evidence header's over its block message. Whether the inputs are unspent, and everything else that needs ledger state, stays with the node. Testnet 1's transfer format is gone. The voting, encryption and Merkle APIs also changed their formats in 0.3.0. [Changes](CHANGELOG.md)
 
-Build it with `-DDEMOS_BUILD_LEDGER=ON` and OpenSSL 3.5 or newer; it compiles the vendored libsodium. `demos-ledger --rules` prints the digest of the rules it checks, which a network's genesis pins. [Format, interface, error codes and build instructions](ledger/README.md)
+Build it with `-DDEMOS_BUILD_LEDGER=ON` and OpenSSL 3.5 or newer; of the vendored libsodium it compiles only SHA-512. `demos-ledger --rules` prints the digest of the rules it checks, which a network's genesis pins. [Format, interface, error codes and build instructions](ledger/README.md)
 
 ## Introduction
 

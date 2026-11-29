@@ -170,13 +170,19 @@ put_u8(struct writer *w, const uint8_t value)
 }
 
 static void
-put_u64(struct writer *w, const uint64_t value)
+put_be(struct writer *w, const uint64_t value, const int n)
 {
   uint8_t bytes[8];
 
-  for (int i = 0; i < 8; i++)
-    bytes[i] = (uint8_t)(value >> (56 - 8 * i));
-  put(w, bytes, 8);
+  for (int i = 0; i < n; i++)
+    bytes[i] = (uint8_t)(value >> (8 * (n - 1 - i)));
+  put(w, bytes, (size_t)n);
+}
+
+static void
+put_u64(struct writer *w, const uint64_t value)
+{
+  put_be(w, value, 8);
 }
 
 size_t
@@ -234,6 +240,18 @@ demos_ledger_test_sign_move(const demos_ledger_test_body *body,
                             const demos_ledger_test_sign_options *options,
                             uint8_t *wire, const size_t capacity)
 {
+  return demos_ledger_test_sign_move_as(body, keys, commitments, options, NULL,
+                                        wire, capacity);
+}
+
+size_t
+demos_ledger_test_sign_move_as(const demos_ledger_test_body *body,
+                               const demos_ledger_test_key *const *keys,
+                               const uint8_t (*commitments)[HASH],
+                               const demos_ledger_test_sign_options *options,
+                               const demos_ledger_test_authorizer *authorizer,
+                               uint8_t *wire, const size_t capacity)
+{
   static const demos_ledger_test_sign_options right
       = { NULL, NULL, NULL, NULL, 0 };
   const demos_ledger_test_sign_options *o = options ? options : &right;
@@ -262,5 +280,154 @@ demos_ledger_test_sign_move(const demos_ledger_test_body *body,
       return 0;
     len += written;
   }
+
+  if (authorizer != NULL)
+  {
+    const demos_ledger_test_authorizer *a = authorizer;
+    uint8_t statement[HASH];
+    size_t written = 0;
+    const char *context
+        = a->context ? a->context
+                     : (o->context ? o->context : DEMOS_LEDGER_CONTEXT_MOVE);
+
+    demos_ledger_statement(o->domain ? o->domain : body->chain_id,
+                           a->suite ? a->suite : a->key->suite, a->current,
+                           a->previous, o->action ? o->action : move_id,
+                           body->expiry_ms, statement);
+    if (!demos_ledger_test_sign(a->key, context, o->hedged, statement,
+                                &wire[len], capacity - len, &written))
+      return 0;
+    len += written;
+  }
   return len;
+}
+
+void
+demos_ledger_test_validator_id(
+    const uint8_t chain_id[DEMOS_LEDGER_CHAIN_ID_BYTES], const uint8_t suite,
+    const uint8_t *public_key, const size_t public_key_len, uint8_t out[HASH])
+{
+  uint8_t key_hash[HASH];
+
+  demos_ledger_test_sha512(public_key, public_key_len, key_hash);
+  const demos_ledger_part parts[3] = {
+    { chain_id, DEMOS_LEDGER_CHAIN_ID_BYTES }, { &suite, 1 }, { key_hash, HASH }
+  };
+  demos_ledger_tagged_hash(DEMOS_LEDGER_TAG_VALIDATOR_ID, parts, 3, out);
+}
+
+size_t
+demos_ledger_test_encode_reclaim(const demos_ledger_test_reclaim *x,
+                                 uint8_t *out, const size_t capacity)
+{
+  struct writer w = { out, capacity, 0, 0 };
+
+  put(&w, x->position_id, HASH);
+  put_u8(&w, x->owner_suite);
+  put(&w, x->owner_nonce_hash, HASH);
+  put(&w, x->owner_public_key, x->owner_public_key_len);
+  put_u8(&w, x->dest_suite);
+  put(&w, x->dest_commitment, HASH);
+  return w.full ? 0 : w.len;
+}
+
+size_t
+demos_ledger_test_encode_validator(const demos_ledger_test_validator *x,
+                                   uint8_t *out, const size_t capacity)
+{
+  struct writer w = { out, capacity, 0, 0 };
+
+  put_u8(&w, x->action);
+  switch (x->action)
+  {
+  case DEMOS_LEDGER_ACTION_REGISTER:
+    put_u8(&w, x->operator_suite);
+    put(&w, x->operator_public_key, x->operator_public_key_len);
+    put_be(&w, x->for_epoch, 4);
+    put_u8(&w, x->consensus_suite);
+    put(&w, x->consensus_public_key, x->consensus_public_key_len);
+    put_u8(&w, (uint8_t)x->endpoint_len);
+    put(&w, x->endpoint, x->endpoint_len);
+    put_be(&w, x->commission_bps, 2);
+    if (x->endpoint_len > 0xff) w.full = 1;
+    break;
+  case DEMOS_LEDGER_ACTION_ROTATE:
+    put(&w, x->validator_id, HASH);
+    put_u8(&w, x->signer_role);
+    put_be(&w, x->for_epoch, 4);
+    put_u8(&w, x->consensus_suite);
+    put(&w, x->consensus_public_key, x->consensus_public_key_len);
+    break;
+  case DEMOS_LEDGER_ACTION_ENDPOINT:
+    put(&w, x->validator_id, HASH);
+    put_u8(&w, (uint8_t)x->endpoint_len);
+    put(&w, x->endpoint, x->endpoint_len);
+    if (x->endpoint_len > 0xff) w.full = 1;
+    break;
+  case DEMOS_LEDGER_ACTION_RETIRE:
+    put(&w, x->validator_id, HASH);
+    break;
+  default:
+    break;
+  }
+  return w.full ? 0 : w.len;
+}
+
+size_t
+demos_ledger_test_encode_header(const demos_ledger_test_header *h, uint8_t *out,
+                                const size_t capacity)
+{
+  struct writer w = { out, capacity, 0, 0 };
+
+  if (h->n_parents > 0xffff) return 0;
+  put_u8(&w, h->version);
+  put(&w, h->chain_id, DEMOS_LEDGER_CHAIN_ID_BYTES);
+  put_be(&w, h->epoch, 4);
+  put_be(&w, h->round, 4);
+  put_be(&w, h->author, 2);
+  put_u8(&w, h->suite);
+  put_u64(&w, h->time_ms);
+  put_be(&w, h->n_parents, 2);
+  put(&w, h->parents, h->n_parents * DEMOS_LEDGER_BLOCK_PARENT_BYTES);
+  put_be(&w, h->payload_length, 4);
+  put(&w, h->payload_digest, HASH);
+  put_be(&w, h->move_count, 2);
+  put(&w, h->exec, sizeof h->exec);
+  put(&w, h->fresh_root, HASH);
+  put_be(&w, h->fresh_count, 2);
+  return w.full ? 0 : w.len;
+}
+
+size_t
+demos_ledger_test_sign_header(const demos_ledger_test_key *key,
+                              const char *context, const uint8_t *body,
+                              const size_t body_len, uint8_t *out,
+                              const size_t capacity)
+{
+  uint8_t message[HASH];
+  size_t written = 0;
+  const demos_ledger_part part = { body, body_len };
+
+  demos_ledger_tagged_hash(DEMOS_LEDGER_TAG_BLOCK, &part, 1, message);
+  if (!demos_ledger_test_sign(key,
+                              context ? context : DEMOS_LEDGER_CONTEXT_BLOCK, 0,
+                              message, out, capacity, &written))
+    return 0;
+  return written;
+}
+
+size_t
+demos_ledger_test_encode_evidence(const uint8_t kind, const uint8_t *a,
+                                  const size_t a_len, const uint8_t *b,
+                                  const size_t b_len, uint8_t *out,
+                                  const size_t capacity)
+{
+  struct writer w = { out, capacity, 0, 0 };
+
+  put_u8(&w, kind);
+  put_be(&w, a_len, 4);
+  put(&w, a, a_len);
+  put_be(&w, b_len, 4);
+  put(&w, b, b_len);
+  return w.full ? 0 : w.len;
 }
