@@ -65,14 +65,22 @@ jobs:
       - name: Build
         run: cmake --build build --parallel 4
       - name: Run the ledger tests
-        # 10 tests, with the export check of the shared library.
+        # 11 tests, with the export check of the shared library.
         run: |
           set -o pipefail
           ctest --test-dir build -L ledger --output-on-failure --no-tests=error | tee ctest.log
-          grep -Eq "^100% tests passed(, 0 tests failed)? out of 10$" ctest.log \
-            || { echo "Expected 10 tests to run"; exit 1; }
+          grep -Eq "^100% tests passed(, 0 tests failed)? out of 11$" ctest.log \
+            || { echo "Expected 11 tests to run"; exit 1; }
       - name: Print the rules digest
         run: build/ledger/demos-ledger --rules
+      - name: Package the native Linux worker with its build record and checksums
+        run: ledger/build-linux-worker.sh build "${{ runner.temp }}/ledger-worker"
+      - name: Upload the checked Linux worker
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: p2party-ledger-worker-linux-x86_64
+          path: ${{ runner.temp }}/ledger-worker/*
+          if-no-files-found: error
 
   sanitizers:
     name: Ledger tests (AddressSanitizer and UndefinedBehaviorSanitizer)
@@ -95,12 +103,12 @@ jobs:
       - name: Build
         run: cmake --build build --parallel 4
       - name: Run the ledger tests under the sanitizers
-        # 9 tests: the export check runs only without the sanitizers.
+        # 10 tests: the export check runs only without the sanitizers.
         run: |
           set -o pipefail
           ctest --test-dir build -L ledger --output-on-failure --no-tests=error | tee ctest.log
-          grep -Eq "^100% tests passed(, 0 tests failed)? out of 9$" ctest.log \
-            || { echo "Expected 9 tests to run"; exit 1; }
+          grep -Eq "^100% tests passed(, 0 tests failed)? out of 10$" ctest.log \
+            || { echo "Expected 10 tests to run"; exit 1; }
 
   threads:
     name: Ledger threads under ThreadSanitizer

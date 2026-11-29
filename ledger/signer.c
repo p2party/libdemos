@@ -8,66 +8,37 @@
 #include <openssl/evp.h>
 #include <openssl/params.h>
 
+#include "key_ops.h"
 #include "move_internal.h"
 #include "signer.h"
 
 #define HASH DEMOS_LEDGER_HASH_BYTES
 
 size_t
-demos_ledger_test_seed_bytes(const uint8_t suite)
+demos_ledger_test_seed_bytes(uint8_t suite)
 {
-  switch (suite)
-  {
-  case DEMOS_LEDGER_SUITE_ML_DSA_65:
-  case DEMOS_LEDGER_SUITE_ML_DSA_87:
-  case DEMOS_LEDGER_SUITE_ML_DSA_44:
-    return 32;
-  case DEMOS_LEDGER_SUITE_SLH_DSA_SHA2_192S:
-    return 3 * 24;
-  case DEMOS_LEDGER_SUITE_SLH_DSA_SHAKE_256S:
-    return 3 * 32;
-  default:
-    return 0;
-  }
+  return demos_key_seed_bytes(suite);
 }
 
 int
-demos_ledger_test_key_from_seed(const uint8_t suite, const uint8_t *seed,
-                                const size_t seed_len,
-                                demos_ledger_test_key *key)
+demos_ledger_test_key_from_seed(uint8_t suite, const uint8_t *seed,
+                                size_t seed_len, demos_ledger_test_key *key)
 {
   const demos_ledger_suite_info *info = demos_ledger_suite(suite);
-  EVP_PKEY_CTX *ctx = NULL;
-  int ok = 0;
-
   memset(key, 0, sizeof *key);
-  if (info == NULL || seed_len != demos_ledger_test_seed_bytes(suite)) return 0;
-
-  const int ml_dsa = suite == DEMOS_LEDGER_SUITE_ML_DSA_65
-                     || suite == DEMOS_LEDGER_SUITE_ML_DSA_87
-                     || suite == DEMOS_LEDGER_SUITE_ML_DSA_44;
-  OSSL_PARAM params[2] = { OSSL_PARAM_construct_octet_string(
-                               ml_dsa ? OSSL_PKEY_PARAM_ML_DSA_SEED
-                                      : OSSL_PKEY_PARAM_SLH_DSA_SEED,
-                               (void *)(uintptr_t)seed, seed_len),
-                           OSSL_PARAM_construct_end() };
-
-  ctx = EVP_PKEY_CTX_new_from_name(NULL, info->algorithm, NULL);
-  if (ctx != NULL && EVP_PKEY_keygen_init(ctx) == 1
-      && EVP_PKEY_CTX_set_params(ctx, params) == 1
-      && EVP_PKEY_generate(ctx, &key->key) == 1
-      && EVP_PKEY_get_octet_string_param(
-             key->key, OSSL_PKEY_PARAM_PUB_KEY, key->public_key,
-             sizeof key->public_key, &key->public_key_len)
-             == 1
-      && key->public_key_len == info->public_key_bytes)
+  key->public_key_len = sizeof key->public_key;
+  key->key = demos_key_from_seed(suite, seed, seed_len);
+  if (!key->key
+      || EVP_PKEY_get_raw_public_key(key->key, key->public_key,
+                                     &key->public_key_len)
+             != 1
+      || key->public_key_len != info->public_key_bytes)
   {
-    key->suite = suite;
-    ok = 1;
+    demos_ledger_test_key_free(key);
+    return 0;
   }
-  EVP_PKEY_CTX_free(ctx);
-  if (!ok) demos_ledger_test_key_free(key);
-  return ok;
+  key->suite = suite;
+  return 1;
 }
 
 void
@@ -83,35 +54,8 @@ demos_ledger_test_sign(const demos_ledger_test_key *key, const char *context,
                        uint8_t *signature, const size_t capacity,
                        size_t *written)
 {
-  const demos_ledger_suite_info *info = demos_ledger_suite(key->suite);
-  int deterministic = !hedged;
-  int ok = 0;
-
-  if (info == NULL || capacity < info->signature_bytes) return 0;
-
-  OSSL_PARAM params[3]
-      = { OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
-                                            (void *)(uintptr_t)context,
-                                            strlen(context)),
-          OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_DETERMINISTIC,
-                                   &deterministic),
-          OSSL_PARAM_construct_end() };
-  EVP_PKEY_CTX *ctx = EVP_PKEY_CTX_new_from_pkey(NULL, key->key, NULL);
-  EVP_SIGNATURE *algorithm = EVP_SIGNATURE_fetch(NULL, info->algorithm, NULL);
-  size_t length = capacity;
-
-  if (ctx != NULL && algorithm != NULL
-      && EVP_PKEY_sign_message_init(ctx, algorithm, params) == 1
-      && EVP_PKEY_sign(ctx, signature, &length, message, HASH) == 1
-      && length == info->signature_bytes)
-  {
-    *written = length;
-    ok = 1;
-  }
-  EVP_SIGNATURE_free(algorithm);
-  EVP_PKEY_CTX_free(ctx);
-  ERR_clear_error();
-  return ok;
+  return demos_sign_digest(key->key, key->suite, context, message, hedged,
+                           signature, capacity, written);
 }
 
 void

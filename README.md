@@ -12,6 +12,8 @@ The optional ledger library (`ledger/`, `include/demos_ledger.h`) is the statele
 
 Build it with `-DDEMOS_BUILD_LEDGER=ON` and OpenSSL 3.5 or newer; of the vendored libsodium it compiles only SHA-512. `demos-ledger --rules` prints the digest of the rules it checks, which a network's genesis pins. [Format, interface, error codes and build instructions](ledger/README.md)
 
+The native worker gives a validator a framed interface to the v2 rules. It checks moves across requests and supports purpose-limited signing when started with a private key directory. [Build the worker and inspect its replies](ledger/worker.md)
+
 ## Introduction
 
 This library relies heavily on Ed25519 public-secret key pairs and their related operations, which are provided by [libsodium](https://github.com/jedisct1/libsodium), which is a battle-tested project.

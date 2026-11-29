@@ -200,6 +200,13 @@ int demos_ledger_verify(uint8_t suite, const uint8_t *public_key,
                         const uint8_t message[DEMOS_LEDGER_HASH_BYTES],
                         const uint8_t *signature, size_t signature_len);
 
+/* Generic verification also accepts FIPS context octets containing zero. */
+int demos_ledger_verify_context(uint8_t suite, const uint8_t *public_key,
+                                size_t public_key_len, const uint8_t *context,
+                                size_t context_len,
+                                const uint8_t message[DEMOS_LEDGER_HASH_BYTES],
+                                const uint8_t *signature, size_t signature_len);
+
 /* The wire, or a part of it, consumed from the front. demos_ledger_take
  * returns the next n bytes, or NULL and consumes nothing when fewer than n
  * are left. */

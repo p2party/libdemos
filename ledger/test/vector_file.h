@@ -17,9 +17,9 @@
 struct test_vector
 {
   char name[80];
-  struct fuzz_input in;
+  struct demos_check_input in;
   uint8_t *wire;
-  uint8_t *keys[FUZZ_INPUT_MAX_AUTHS][2];
+  uint8_t *keys[DEMOS_CHECK_MAX_AUTHS][2];
   int code;
 };
 
@@ -27,7 +27,7 @@ static inline void
 test_vector_free(struct test_vector *v)
 {
   free(v->wire);
-  for (size_t i = 0; i < FUZZ_INPUT_MAX_AUTHS; i++)
+  for (size_t i = 0; i < DEMOS_CHECK_MAX_AUTHS; i++)
   {
     free(v->keys[i][0]);
     free(v->keys[i][1]);
@@ -87,7 +87,7 @@ test_vector_read(const struct json *j, struct test_vector *v)
 
   if (!test_vector_policy(json_get(j, "policy"), &v->in.policy)
       || !json_u64(json_get(j, "now_ms"), &v->in.now_ms)
-      || json_count(auths) > FUZZ_INPUT_MAX_AUTHS)
+      || json_count(auths) > DEMOS_CHECK_MAX_AUTHS)
     return 0;
   v->in.n_auths = json_count(auths);
   for (size_t i = 0; i < v->in.n_auths; i++)

@@ -6,6 +6,8 @@ Two signature families are exercised in the development policy. ML-DSA uses modu
 
 [Header with the format, the identifiers and every error code](../include/demos_ledger.h) · [Known-answer vectors](vectors/v2.json)
 
+The POSIX native worker applies these same rules over standard input and output. It returns the move and output IDs needed by a validator and reports a local provider fault separately from an invalid move. [Native worker, wire format and custody](worker.md)
+
 ## The format, in brief
 
 The authoritative description is the comment at the top of [`include/demos_ledger.h`](../include/demos_ledger.h). All integers are big-endian, and `TH(tag, m)` is libdemos's tagged hash `SHA-512(u8 len(tag) || tag || m)`.

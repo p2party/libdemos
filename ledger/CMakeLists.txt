@@ -79,6 +79,14 @@ target_link_libraries(demos-ledger PRIVATE demos_ledger)
 set_target_properties(demos-ledger PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
 target_compile_options(demos-ledger PRIVATE ${DEMOS_WARNING_FLAGS} ${DEMOS_FORTIFY_OPTIONS})
 
+# POSIX descriptor-relative key access; the library itself remains portable.
+if(UNIX)
+  add_executable(demos-ledger-worker worker.c worker_keys.c key_ops.c)
+  target_link_libraries(demos-ledger-worker PRIVATE demos_ledger_static)
+  set_target_properties(demos-ledger-worker PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+  target_compile_options(demos-ledger-worker PRIVATE ${DEMOS_WARNING_FLAGS} ${DEMOS_FORTIFY_OPTIONS})
+endif()
+
 if(BUILD_TESTING)
   find_package(Threads REQUIRED)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
@@ -89,7 +97,7 @@ if(BUILD_TESTING)
   endif()
 
   # The test signer: tests, the vector generator and the fuzz harness only.
-  add_library(demos_ledger_signer STATIC signer.c test/fixtures.c)
+  add_library(demos_ledger_signer STATIC signer.c key_ops.c test/fixtures.c)
   target_link_libraries(demos_ledger_signer PUBLIC demos_ledger_static OpenSSL::Crypto)
   # Reading a file, apart from the fixtures: the vectors test links the
   # verifier and this alone, no signer.
@@ -141,6 +149,13 @@ if(BUILD_TESTING)
       ledger_vectors_model ledger_move ledger_bit_flips ledger_truncation ledger_threads
       ledger_cli_rules)
 
+  if(UNIX)
+    add_test(NAME ledger_worker COMMAND ${Python3_EXECUTABLE}
+             ${CMAKE_CURRENT_SOURCE_DIR}/test/worker_test.py $<TARGET_FILE:demos-ledger-worker>
+             ${DEMOS_LEDGER_VECTORS} ${DEMOS_LEDGER_RULES_DIGEST})
+    list(APPEND DEMOS_LEDGER_TESTS ledger_worker)
+  endif()
+
   # The shared library exports exactly the three API functions and imports
   # no OpenSSL signing or key-generation function. Sanitizer runtimes add
   # symbols of their own, so the check runs in uninstrumented builds.
@@ -172,7 +187,7 @@ if(DEMOS_FUZZ)
   target_compile_definitions(demos_ledger_fuzz PUBLIC DEMOS_LEDGER_STATIC)
   target_compile_options(demos_ledger_fuzz PRIVATE -fsanitize=fuzzer-no-link,address,undefined
                          -fno-sanitize-recover=all -fno-omit-frame-pointer -g ${DEMOS_NO_FORTIFY_OPTIONS})
-  add_library(demos_ledger_fuzz_signer STATIC signer.c test/fixtures.c)
+  add_library(demos_ledger_fuzz_signer STATIC signer.c key_ops.c test/fixtures.c)
   target_link_libraries(demos_ledger_fuzz_signer PUBLIC demos_ledger_fuzz OpenSSL::Crypto)
   add_executable(move_fuzz fuzz/move_fuzz.c)
   target_link_libraries(move_fuzz PRIVATE demos_ledger_fuzz_signer)

@@ -614,10 +614,11 @@ check_openings(const demos_ledger_decoded *d, const demos_ledger_auth *auths)
 }
 
 int
-demos_ledger_verify(const uint8_t suite, const uint8_t *public_key,
-                    const size_t public_key_len, const char *context,
-                    const uint8_t message[HASH], const uint8_t *signature,
-                    const size_t signature_len)
+demos_ledger_verify_context(const uint8_t suite, const uint8_t *public_key,
+                            const size_t public_key_len, const uint8_t *context,
+                            size_t context_len, const uint8_t message[HASH],
+                            const uint8_t *signature,
+                            const size_t signature_len)
 {
   const char *algorithm = demos_ledger_suite(suite)->algorithm;
   int res = DEMOS_LEDGER_E_PROVIDER;
@@ -630,7 +631,7 @@ demos_ledger_verify(const uint8_t suite, const uint8_t *public_key,
       = ctx ? EVP_SIGNATURE_fetch(NULL, algorithm, NULL) : NULL;
   OSSL_PARAM params[2] = { OSSL_PARAM_construct_octet_string(
                                OSSL_SIGNATURE_PARAM_CONTEXT_STRING,
-                               (void *)(uintptr_t)context, strlen(context)),
+                               (void *)(uintptr_t)context, context_len),
                            OSSL_PARAM_construct_end() };
 
   if (verifier != NULL
@@ -648,6 +649,17 @@ demos_ledger_verify(const uint8_t suite, const uint8_t *public_key,
   EVP_PKEY_free(key);
   ERR_pop_to_mark();
   return res;
+}
+
+int
+demos_ledger_verify(const uint8_t suite, const uint8_t *public_key,
+                    const size_t public_key_len, const char *context,
+                    const uint8_t message[HASH], const uint8_t *signature,
+                    const size_t signature_len)
+{
+  return demos_ledger_verify_context(suite, public_key, public_key_len,
+                                     (const uint8_t *)context, strlen(context),
+                                     message, signature, signature_len);
 }
 
 /* Step 36: the inputs' signatures in input order, then the kind's own. */

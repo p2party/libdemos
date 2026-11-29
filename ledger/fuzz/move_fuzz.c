@@ -252,7 +252,7 @@ LLVMFuzzerInitialize(int *argc, char ***argv)
 }
 
 static void
-check_accepted(const struct fuzz_input *in, const demos_ledger_result *r)
+check_accepted(const struct demos_check_input *in, const demos_ledger_result *r)
 {
   static demos_ledger_test_body body;
   static uint8_t encoded[DEMOS_LEDGER_MAX_WIRE_BYTES];
@@ -365,9 +365,9 @@ LLVMFuzzerTestOneInput(const uint8_t *data, const size_t size)
 {
   static demos_ledger_result first, second;
   static const demos_ledger_result zero;
-  struct fuzz_input in;
+  struct demos_check_input in;
 
-  if (!fuzz_input_read(data, size, &in)) return 0;
+  if (!demos_check_input_read(data, size, &in)) return 0;
 
   /* An exact-size copy of the wire, so that a read past it is reported. */
   uint8_t *wire = malloc(in.wire_len ? in.wire_len : 1);
