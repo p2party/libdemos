@@ -1,0 +1,5 @@
+# The rules digest of the ledger verifier hashes this file as it is checked
+# out (ledger/CMakeLists.txt), and the vectors test compares it byte for
+# byte. Line-ending conversion (core.autocrlf, the default on Windows
+# runners) would give the same rules another digest.
+ledger/vectors/v2.json -text

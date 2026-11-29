@@ -15,10 +15,11 @@
 #include "../move_internal.h"
 #include "../signer.h"
 #include "../test/codes.h"
+#include "../test/files.h"
 #include "../test/fixtures.h"
 
 #define HASH DEMOS_LEDGER_HASH_BYTES
-#define MAX_VECTORS 128
+#define MAX_VECTORS 512
 #define CAPACITY (2 * DEMOS_LEDGER_MAX_WIRE_BYTES)
 #define TESTNET2 DEMOS_LEDGER_TESTNET2_SPEND_SUITES
 #define ALL_SUITES DEMOS_LEDGER_MOVE_SUITES
@@ -132,6 +133,7 @@ next_vector(const char *name, const char *description, const int expect)
   if (n_vectors == MAX_VECTORS) fail("too many vectors");
   struct vector *v = &vectors[n_vectors++];
 
+  if (strlen(name) >= sizeof v->name) fail("%s: the name is too long", name);
   memset(v, 0, sizeof *v);
   snprintf(v->name, sizeof v->name, "%s", name);
   v->description = description;
@@ -393,6 +395,19 @@ make_pairs(struct vector *ml_dsa, struct vector *ml_dsa_87,
   alone(v, DEMOS_LEDGER_E_OUTPUT_TYPE);
   v->wire[DEMOS_LEDGER_HEADER_BYTES + HASH] = DEMOS_LEDGER_SUITE_ML_DSA_44;
 
+  v = copy_of(ml_dsa, "reject-pair-in-lists-suite-unknown-truncated",
+              "two faults in the lists: output 0 to suite 6, and the wire "
+              "ending inside output 1; the lists are decoded in wire order, "
+              "so the earlier field's fault is reported",
+              DEMOS_LEDGER_E_SUITE_UNKNOWN);
+  {
+    const size_t cut = field_at(ml_dsa, "commitment", 1) + 10;
+    const size_t suite_0 = field_at(ml_dsa, "suite", 0);
+    v->wire_len = cut;
+    alone(v, DEMOS_LEDGER_E_TRUNCATED);
+    v->wire[suite_0] = 6;
+  }
+
   v = copy_of(unknown_suite, "reject-pair-suite-unknown-trailing",
               "two faults: an output to suite 6, and a byte after the last "
               "signature; the lists are decoded before trailing bytes count",
@@ -421,6 +436,34 @@ make_pairs(struct vector *ml_dsa, struct vector *ml_dsa_87,
   v->policy.spend_suites = ALL_SUITES;
   alone(v, DEMOS_LEDGER_E_RECEIVE_SUITE_DISABLED);
   v->policy.spend_suites = TESTNET2;
+
+  start(&b, 0);
+  input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 82, 2 * COIN);
+  position_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 1, 69, COIN);
+  unit_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_87, 70, COIN);
+  v = sign_as(&b,
+              "reject-pair-in-outputs-position-spend-suite-unit-receive-suite",
+              "two faults in the outputs: output 0 is a position whose return "
+              "suite 3 Testnet 2 disables for spending, output 1 a unit of "
+              "suite 3, disabled for receiving; the outputs are checked in "
+              "order",
+              DEMOS_LEDGER_E_SPEND_SUITE_DISABLED);
+  alone(v, DEMOS_LEDGER_E_RECEIVE_SUITE_DISABLED);
+  v->wire[field_at(v, "suite", 0)] = DEMOS_LEDGER_SUITE_ML_DSA_87;
+
+  start(&b, 0);
+  input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 83, 2 * COIN);
+  unit_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 71, COIN);
+  position_out(&b, DEMOS_LEDGER_SUITE_ML_DSA_87, 1, 72, COIN);
+  v = sign_as(&b,
+              "reject-pair-in-outputs-unit-receive-suite-position-spend-suite",
+              "two faults in the outputs: output 0 is a unit of suite 3, which "
+              "Testnet 2 disables for receiving, output 1 a position whose "
+              "return suite 3 it disables for spending; the outputs are "
+              "checked in order",
+              DEMOS_LEDGER_E_RECEIVE_SUITE_DISABLED);
+  alone(v, DEMOS_LEDGER_E_SPEND_SUITE_DISABLED);
+  v->wire[field_at(v, "suite", 0)] = DEMOS_LEDGER_SUITE_ML_DSA_87;
 
   start(&b, 0);
   input(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 0, 73, COIN);
@@ -986,6 +1029,14 @@ make_vectors(void)
               DEMOS_LEDGER_E_AUTH_AMOUNT);
   v->auths[0].amount = 0;
 
+  v = copy_of(ml_dsa, "reject-unit-record-with-a-key",
+              "accept-ml-dsa-65 whose unit record also carries the spender's "
+              "public key: a unit's key comes from the wire",
+              DEMOS_LEDGER_E_AUTH_MISMATCH);
+  v->auths[0].public_key = keys[DEMOS_LEDGER_SUITE_ML_DSA_65][0].public_key;
+  v->auths[0].public_key_len
+      = keys[DEMOS_LEDGER_SUITE_ML_DSA_65][0].public_key_len;
+
   simple(&b, DEMOS_LEDGER_SUITE_ML_DSA_65, 56);
   {
     static uint8_t other[HASH];
@@ -1169,6 +1220,8 @@ emit_vector(const struct vector *v, const int last)
     emit_u64(a->amount);
     emit(", \"suite\": %u, \"commitment\": ", (unsigned)a->suite);
     emit_hex(a->commitment, HASH);
+    emit(", \"public_key\": ");
+    emit_hex(a->public_key, a->public_key_len);
     emit(", \"key\": \"%s\", \"unit\": %u}", v->auth_keys[i],
          (unsigned)v->auth_units[i]);
   }
@@ -1256,32 +1309,6 @@ emit_file(void)
   emit("  ]\n}\n");
 }
 
-static char *
-read_file(const char *path, size_t *len)
-{
-  FILE *f = fopen(path, "rb");
-  char *bytes = NULL;
-  size_t capacity = 0;
-
-  *len = 0;
-  if (f == NULL) return NULL;
-  for (;;)
-  {
-    if (*len == capacity)
-    {
-      capacity = capacity ? 2 * capacity : 1 << 20;
-      char *grown = realloc(bytes, capacity);
-      if (grown == NULL) fail("out of memory");
-      bytes = grown;
-    }
-    const size_t n = fread(&bytes[*len], 1, capacity - *len, f);
-    *len += n;
-    if (n == 0) break;
-  }
-  fclose(f);
-  return bytes;
-}
-
 int
 main(int argc, char **argv)
 {
@@ -1306,7 +1333,7 @@ main(int argc, char **argv)
   else
   {
     size_t len = 0;
-    char *committed = read_file(argv[2], &len);
+    char *committed = test_read_file(argv[2], &len);
     if (committed == NULL || len != out.len
         || memcmp(committed, out.bytes, len) != 0)
     {

@@ -38,8 +38,11 @@ _Static_assert(DEMOS_LEDGER_CHAIN_ID_BYTES == DEMOS_PROOF_DOMAIN_BYTES,
 _Static_assert(HASH == DEMOS_PROOF_ACTION_BYTES
                    && HASH == crypto_hash_sha512_BYTES,
                "the move ID is the statement's action");
-_Static_assert(sizeof DEMOS_LEDGER_STATEMENT_TAG == sizeof DEMOS_PROOF_TAG,
-               "the statement tag is the ownership proof's");
+/* The header's DEMOS_LEDGER_STATEMENT_TAG names the core's DEMOS_PROOF_TAG,
+ * which builds the statement. C cannot compare two strings at compile time,
+ * so ledger_move does: it hashes the statement under the header's tag and
+ * requires the core's bytes, and it rebuilds the rules digest, which holds
+ * the core's tag, with the header's. */
 
 static const demos_ledger_suite_info suites[DEMOS_LEDGER_SUITES] = {
   { DEMOS_LEDGER_ML_DSA_65_ALGORITHM, DEMOS_LEDGER_ML_DSA_65_PUBLIC_KEY_BYTES,

@@ -14,18 +14,16 @@
 #include "../move_internal.h"
 #include "../signer.h"
 #include "codes.h"
+#include "files.h"
 #include "fixtures.h"
 
 #define HASH DEMOS_LEDGER_HASH_BYTES
 #define CAPACITY (DEMOS_LEDGER_MAX_WIRE_BYTES + 4096)
 #define COIN UINT64_C(100000000)
 
-/* The rules digest of this tree, printed by demos-ledger --rules. A change
- * to any constant, table or vector changes it; update it, and the README,
- * deliberately. */
-#define RULES_DIGEST_KAT                                                       \
-  "8a055a2080afaad1f8a16d3a2c9fde6df43d97dd0af96335e43587761c21da6e"           \
-  "b115d5aa4d31363f92ccb2c1653e83e41d9c825ad2c79541dea966c7429f6dc1"
+/* The rules digest of this tree, DEMOS_LEDGER_RULES_DIGEST_KAT, is pinned
+ * once, in ledger/CMakeLists.txt (DEMOS_LEDGER_RULES_DIGEST), for this test
+ * and for demos-ledger --rules. */
 
 static demos_ledger_test_key keys[DEMOS_LEDGER_SUITES + 1]
                                  [FIXTURE_KEYS_PER_SUITE];
@@ -110,32 +108,6 @@ check(const struct move *m, demos_ledger_result *result)
                                  m->wire, m->len, m->now_ms, result);
 }
 
-static char *
-read_file(const char *path, size_t *len)
-{
-  FILE *f = fopen(path, "rb");
-  char *bytes = NULL;
-  size_t capacity = 0;
-
-  *len = 0;
-  if (f == NULL) return NULL;
-  for (;;)
-  {
-    if (*len == capacity)
-    {
-      capacity = capacity ? 2 * capacity : 1 << 20;
-      char *grown = realloc(bytes, capacity);
-      if (grown == NULL) break;
-      bytes = grown;
-    }
-    const size_t n = fread(&bytes[*len], 1, capacity - *len, f);
-    *len += n;
-    if (n == 0) break;
-  }
-  fclose(f);
-  return bytes;
-}
-
 /* The digest's encoding, written out again from the header's macros. */
 struct encoding
 {
@@ -189,7 +161,7 @@ check_rules_digest(void)
   struct encoding e;
   uint8_t vectors[HASH], expected[HASH], digest[HASH];
   size_t len = 0;
-  char *file = read_file(DEMOS_LEDGER_VECTORS_FILE, &len);
+  char *file = test_read_file(DEMOS_LEDGER_VECTORS_FILE, &len);
 
   e.len = 0;
   demos_ledger_test_sha512((const uint8_t *)file, len, vectors);
@@ -254,8 +226,9 @@ check_rules_digest(void)
         "the rules digest is TH(rules, the header's constants, tables and "
         "SHA-512 of the vectors file), %zu encoded bytes: %s",
         e.len, hex);
-  CHECK(strcmp(hex, RULES_DIGEST_KAT) == 0,
-        "the rules digest is the recorded one (%s)", RULES_DIGEST_KAT);
+  CHECK(strcmp(hex, DEMOS_LEDGER_RULES_DIGEST_KAT) == 0,
+        "the rules digest is the recorded one (%s)",
+        DEMOS_LEDGER_RULES_DIGEST_KAT);
   CHECK(demos_ledger_rules_digest(NULL) == DEMOS_LEDGER_E_ARGUMENT,
         "demos_ledger_rules_digest(NULL) is refused");
 }
@@ -388,7 +361,7 @@ check_statement_layout(void)
   at += HASH;
   store(&s[at], 8, m->body.expiry_ms);
   at += 8;
-  th("demos/proof/v2", s, at, statement);
+  th(DEMOS_LEDGER_STATEMENT_TAG, s, at, statement);
   demos_ledger_statement(m->body.chain_id, DEMOS_LEDGER_SUITE_ML_DSA_65,
                          m->commitments[0], m->body.inputs[0].unit_id, move_id,
                          m->body.expiry_ms, internal);
@@ -399,10 +372,11 @@ check_statement_layout(void)
   m->len += written;
   CHECK(at == sizeof s && memcmp(statement, internal, HASH) == 0 && signed_ok
             && check(m, &r) == 0,
-        "the authorization statement is TH(demos/proof/v2, u8 2 || chain ID "
-        "|| u8 suite || commitment || unit ID || u64 1 || move ID || u64 "
-        "expiry) and a move signed over it with context "
-        "p2party/ledger/v2/move is accepted");
+        "the authorization statement is TH(%s, u8 2 || chain ID || u8 "
+        "suite || commitment || unit ID || u64 1 || move ID || u64 expiry), "
+        "the same bytes as the core library's, and a move signed over it "
+        "with context p2party/ledger/v2/move is accepted",
+        DEMOS_LEDGER_STATEMENT_TAG);
 }
 
 /* Hedged re-signing changes the signatures, not the move. */
@@ -640,32 +614,9 @@ check_round_trip(void)
   const int signed_ok = sign(m, NULL);
   const int decoded = demos_ledger_decode(m->wire, m->len, &d) == 0;
   memset(again, 0, sizeof *again);
-  demos_ledger_test_body *b = &again->body;
-  b->kind = d.kind;
-  memcpy(b->chain_id, d.chain_id, sizeof b->chain_id);
-  b->expiry_ms = d.expiry_ms;
-  b->fee = d.fee;
-  b->n_inputs = d.n_inputs;
-  b->n_outputs = d.n_outputs;
-  for (size_t i = 0; i < d.n_inputs; i++)
-  {
-    memcpy(b->inputs[i].unit_id, d.inputs[i].unit_id, HASH);
-    b->inputs[i].suite = d.inputs[i].suite;
-    memcpy(b->inputs[i].nonce_hash, d.inputs[i].nonce_hash, HASH);
-    b->inputs[i].public_key = d.inputs[i].public_key;
-    b->inputs[i].public_key_len = d.inputs[i].public_key_len;
-  }
-  for (size_t o = 0; o < d.n_outputs; o++)
-  {
-    b->outputs[o].type = d.outputs[o].type;
-    b->outputs[o].suite = d.outputs[o].suite;
-    memcpy(b->outputs[o].commitment, d.outputs[o].commitment, HASH);
-    if (d.outputs[o].target != NULL)
-      memcpy(b->outputs[o].target, d.outputs[o].target, HASH);
-    b->outputs[o].amount = d.outputs[o].amount;
-  }
-  const size_t len
-      = demos_ledger_test_encode_body(b, again->wire, sizeof again->wire);
+  fixture_body_from_decoded(&d, &again->body);
+  const size_t len = demos_ledger_test_encode_body(&again->body, again->wire,
+                                                   sizeof again->wire);
   CHECK(signed_ok && decoded && len == d.body_len
             && memcmp(again->wire, m->wire, len) == 0
             && d.witness_len == m->len - d.body_len,

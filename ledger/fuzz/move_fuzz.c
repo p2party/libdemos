@@ -12,8 +12,10 @@
  *    A second valid signature for the same move, a non-canonical encoding
  *    the decoder tolerated or a key the harness never signed with all
  *    fail here: there is no malleability;
- *  - the result is the decoded move: its IDs recomputed, its outputs, its
- *    fee and expiry. */
+ *  - an accepted move's records are the ones it takes: a unit record per
+ *    input, for its unit and suite, with no key;
+ *  - the result is the decoded move: its IDs recomputed, its outputs (type,
+ *    suite, commitment, target and amount), its fee and expiry. */
 
 #include <stdlib.h>
 #include <string.h>
@@ -95,6 +97,7 @@ check_accepted(const struct fuzz_input *in, const demos_ledger_result *r)
 {
   static demos_ledger_test_body body;
   static uint8_t encoded[DEMOS_LEDGER_MAX_WIRE_BYTES];
+  static const uint8_t zero[HASH];
   demos_ledger_decoded d;
 
   if (demos_ledger_decode(in->wire, in->wire_len, &d) != 0) abort();
@@ -106,36 +109,26 @@ check_accepted(const struct fuzz_input *in, const demos_ledger_result *r)
     signed_len += d.inputs[i].signature_len;
   if (signed_len != in->wire_len) abort();
 
-  /* The body, encoded again from what was decoded. */
-  memset(&body, 0, sizeof body);
-  body.kind = d.kind;
-  memcpy(body.chain_id, d.chain_id, DEMOS_LEDGER_CHAIN_ID_BYTES);
-  body.expiry_ms = d.expiry_ms;
-  body.fee = d.fee;
-  body.n_inputs = d.n_inputs;
-  body.n_outputs = d.n_outputs;
-  body.extra = d.extra;
-  body.extra_len = d.extra_len;
-  for (size_t i = 0; i < d.n_inputs; i++)
-  {
-    memcpy(body.inputs[i].unit_id, d.inputs[i].unit_id, HASH);
-    body.inputs[i].suite = d.inputs[i].suite;
-    memcpy(body.inputs[i].nonce_hash, d.inputs[i].nonce_hash, HASH);
-    body.inputs[i].public_key = d.inputs[i].public_key;
-    body.inputs[i].public_key_len = d.inputs[i].public_key_len;
-  }
-  for (size_t o = 0; o < d.n_outputs; o++)
-  {
-    body.outputs[o].type = d.outputs[o].type;
-    body.outputs[o].suite = d.outputs[o].suite;
-    memcpy(body.outputs[o].commitment, d.outputs[o].commitment, HASH);
-    if (d.outputs[o].target != NULL)
-      memcpy(body.outputs[o].target, d.outputs[o].target, HASH);
-    body.outputs[o].amount = d.outputs[o].amount;
-  }
+  /* The body, encoded again from what was decoded, by the helper the
+   * round-trip test uses. */
+  fixture_body_from_decoded(&d, &body);
   const size_t len
       = demos_ledger_test_encode_body(&body, encoded, sizeof encoded);
   if (len != d.body_len || memcmp(encoded, in->wire, len) != 0) abort();
+
+  /* The records are the ones the move takes: one unit record per input,
+   * for its unit and suite, with no key. */
+  if (in->n_auths != d.n_inputs) abort();
+  for (size_t i = 0; i < d.n_inputs; i++)
+  {
+    const demos_ledger_auth *a = &in->auths[i];
+    if (a->kind != DEMOS_LEDGER_AUTH_UNIT
+        || memcmp(a->id, d.inputs[i].unit_id, HASH) != 0
+        || a->suite != d.inputs[i].suite || a->public_key != NULL
+        || a->public_key_len != 0 || a->amount < 1
+        || a->amount > DEMOS_LEDGER_MAX_AMOUNT)
+      abort();
+  }
 
   /* Each signature is the signer's deterministic one, by a known key. */
   uint8_t move_id[HASH];
@@ -180,10 +173,14 @@ check_accepted(const struct fuzz_input *in, const demos_ledger_result *r)
     uint8_t id[HASH], index[2] = { (uint8_t)(o >> 8), (uint8_t)o };
     const demos_ledger_part parts[2] = { { move_id, HASH }, { index, 2 } };
     demos_ledger_tagged_hash(DEMOS_LEDGER_TAG_OUTPUT_ID, parts, 2, id);
+    const uint8_t *target
+        = d.outputs[o].target != NULL ? d.outputs[o].target : zero;
     if (memcmp(r->outputs[o].id, id, HASH) != 0
         || r->outputs[o].amount != d.outputs[o].amount
         || r->outputs[o].type != d.outputs[o].type
-        || memcmp(r->outputs[o].commitment, d.outputs[o].commitment, HASH) != 0)
+        || r->outputs[o].suite != d.outputs[o].suite
+        || memcmp(r->outputs[o].commitment, d.outputs[o].commitment, HASH) != 0
+        || memcmp(r->outputs[o].target, target, HASH) != 0)
       abort();
   }
 }

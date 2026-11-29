@@ -309,62 +309,66 @@ extern "C"
    *
    * The checks run in exactly this order, and the first that fails gives
    * the result, so a move with several faults reports the earliest of them.
-   * Each step names its results, DEMOS_LEDGER_E_ codes without the prefix.
+   * Each step gives its results (DEMOS_LEDGER_E_ codes without the prefix)
+   * and, in parentheses, its name.
    * The structure of the header (its counts and extra_len, which bound
    * every later read) is checked before the policy's kinds and chain. This
    * list is the one description of the order: ledger/vectors/model.py
    * reads the numbered steps between "check order:" and "end of the check
-   * order." and runs its own checks in this order, and the vectors named
-   * reject-pair-* each hold the faults of two neighbouring steps.
+   * order." and runs its own checks in this order, matching each step by
+   * its number, name and results, and the vectors named reject-pair-* each
+   * hold two faults of neighbouring steps, or of one step in wire order.
    *
    *   check order:
-   *    1. ARGUMENT: out, p and wire are not NULL, nor auths when n_auths is
-   *       not 0. With out NULL nothing is written.
-   *    2. POLICY: the policy is valid (see demos_ledger_policy).
-   *    3. SIZE: len is at most DEMOS_LEDGER_MAX_WIRE_BYTES.
-   *    4. TRUNCATED: the 56 bytes of the header are there.
-   *    5. MAGIC: the magic is 0x50 0x4c.
-   *    6. VERSION: the format version is 2.
-   *    7. KIND_UNKNOWN: the kind is 1 to 9.
-   *    8. TOO_MANY_INPUTS: n_in is at most 8.
-   *    9. TOO_MANY_OUTPUTS: n_out is at most 16.
-   *   10. EXTRA_TOO_LONG: extra_len is at most 16,384.
-   *   11. KIND_DISABLED: the policy enables the kind.
-   *   12. KIND_UNSUPPORTED: this verifier checks the kind (TRANSFER only).
-   *   13. CHAIN: the chain ID is the policy's.
-   *   14. NO_INPUTS: n_in is at least 1.
-   *   15. NO_OUTPUTS: n_out is at least 1.
-   *   16. EXTRA: extra_len is 0.
-   *   17. TRUNCATED, SUITE_UNKNOWN, SUITE_NOT_LEDGER, OUTPUT_TYPE: the
-   *       lists, field by field in wire order. Each input's unit ID, its
-   *       suite (known, then allowed in a move), nonce hash and key; each
-   *       output's type, a position's target, the suite (known, then
-   *       allowed), the commitment and the amount; the extra data; each
-   *       signature. A field cut short is TRUNCATED.
-   *   18. TRAILING: no byte follows the last signature.
-   *   19. SPEND_SUITE_DISABLED: each input's suite, in input order, is in
-   *       the spend policy.
-   *   20. SPEND_SUITE_DISABLED, RECEIVE_SUITE_DISABLED: each output, in
-   *       order: a position's return suite is in the spend policy, a
+   *    1. ARGUMENT (arguments): out, p and wire are not NULL, nor auths when
+   *       n_auths is not 0. With out NULL nothing is written.
+   *    2. POLICY (policy): the policy is valid (see demos_ledger_policy).
+   *    3. SIZE (size): len is at most DEMOS_LEDGER_MAX_WIRE_BYTES.
+   *    4. TRUNCATED (header): the 56 bytes of the header are there.
+   *    5. MAGIC (magic): the magic is 0x50 0x4c.
+   *    6. VERSION (version): the format version is 2.
+   *    7. KIND_UNKNOWN (kind): the kind is 1 to 9.
+   *    8. TOO_MANY_INPUTS (input-count): n_in is at most 8.
+   *    9. TOO_MANY_OUTPUTS (output-count): n_out is at most 16.
+   *   10. EXTRA_TOO_LONG (extra-length): extra_len is at most 16,384.
+   *   11. KIND_DISABLED (kind-enabled): the policy enables the kind.
+   *   12. KIND_UNSUPPORTED (kind-checked): this verifier checks the kind
+   *       (TRANSFER only).
+   *   13. CHAIN (chain): the chain ID is the policy's.
+   *   14. NO_INPUTS (some-inputs): n_in is at least 1.
+   *   15. NO_OUTPUTS (some-outputs): n_out is at least 1.
+   *   16. EXTRA (no-extra): extra_len is 0.
+   *   17. TRUNCATED, SUITE_UNKNOWN, SUITE_NOT_LEDGER, OUTPUT_TYPE (lists): the
+   *       lists, field by field in wire order. Each input's unit ID, its suite
+   *       (known, then allowed in a move), nonce hash and key; each output's
+   *       type, a position's target, the suite (known, then allowed), the
+   *       commitment and the amount; the extra data; each signature. A field
+   *       cut short is TRUNCATED.
+   *   18. TRAILING (trailing): no byte follows the last signature.
+   *   19. SPEND_SUITE_DISABLED (input-suites): each input's suite, in input
+   *       order, is in the spend policy.
+   *   20. SPEND_SUITE_DISABLED, RECEIVE_SUITE_DISABLED (output-suites): each
+   *       output, in order: a position's return suite is in the spend policy, a
    *       unit's suite in the receive policy.
-   *   21. AMOUNT, AMOUNT_RULE: each output, in order: its amount is 1 to
-   *       2^62, then the amount rule allows it.
-   *   22. DUPLICATE_INPUT: no unit ID appears twice.
-   *   23. DUPLICATE_OUTPUT: no output commitment (of a unit, or a
-   *       position's return commitment) appears twice.
-   *   24. EXPIRY_ZERO: expiry_ms is not 0.
-   *   25. EXPIRED: expiry_ms is not before now_ms.
-   *   26. EXPIRY_TOO_FAR: expiry_ms is at most now_ms + max_expiry_ms.
-   *   27. AUTH_COUNT: n_auths equals n_in.
-   *   28. AUTH_MISMATCH, AUTH_AMOUNT: each record, in order: a UNIT record
-   *       for its input's unit and suite, with no key; then its amount is 1
-   *       to 2^62.
-   *   29. CONSERVATION: the records' amounts equal the outputs' plus the
-   *       fee, summed without wrap-around.
-   *   30. OPENING: each input's key and nonce hash, in input order, open
-   *       its record's commitment under this chain.
-   *   31. SIGNATURE, PROVIDER: each signature, in input order, verifies
-   *       over its authorization statement; a local fault is PROVIDER.
+   *   21. AMOUNT, AMOUNT_RULE (amounts): each output, in order: its amount is 1
+   *       to 2^62, then the amount rule allows it.
+   *   22. DUPLICATE_INPUT (distinct-inputs): no unit ID appears twice.
+   *   23. DUPLICATE_OUTPUT (distinct-outputs): no output commitment (of a unit,
+   *       or a position's return commitment) appears twice.
+   *   24. EXPIRY_ZERO (expiry-set): expiry_ms is not 0.
+   *   25. EXPIRED (not-expired): expiry_ms is not before now_ms.
+   *   26. EXPIRY_TOO_FAR (expiry-near): expiry_ms is at most now_ms +
+   *       max_expiry_ms.
+   *   27. AUTH_COUNT (record-count): n_auths equals n_in.
+   *   28. AUTH_MISMATCH, AUTH_AMOUNT (records): each record, in order: a UNIT
+   *       record for its input's unit and suite, with no key; then its amount
+   *       is 1 to 2^62.
+   *   29. CONSERVATION (conservation): the records' amounts equal the outputs'
+   *       plus the fee, summed without wrap-around.
+   *   30. OPENING (openings): each input's key and nonce hash, in input order,
+   *       open its record's commitment under this chain.
+   *   31. SIGNATURE, PROVIDER (signatures): each signature, in input order,
+   *       verifies over its authorization statement; a local fault is PROVIDER.
    *   end of the check order.
    *
    * A signature is checked only after every cheaper check has passed and

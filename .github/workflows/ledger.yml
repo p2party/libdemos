@@ -10,10 +10,13 @@ on:
       - 'libsodium'
       - 'cmake/**'
       - 'CMakeLists.txt'
+      - 'fuzz/**'
+      - '__tests__/CMakeLists.txt'
       - '__tests__/check.h'
       - 'scripts/check-exported-symbols.py'
       - 'scripts/ledger-exported-symbols.txt'
       - '.github/workflows/ledger.yml'
+      - '.gitattributes'
   pull_request:
     branches: [master]
     paths:
@@ -23,10 +26,13 @@ on:
       - 'libsodium'
       - 'cmake/**'
       - 'CMakeLists.txt'
+      - 'fuzz/**'
+      - '__tests__/CMakeLists.txt'
       - '__tests__/check.h'
       - 'scripts/check-exported-symbols.py'
       - 'scripts/ledger-exported-symbols.txt'
       - '.github/workflows/ledger.yml'
+      - '.gitattributes'
 
 permissions:
   contents: read
