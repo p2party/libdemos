@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Compute sparse-tree branch hashes with the native OpenSSL SHA-512 provider. A 1,024-claim append on an M2 Max took a median 142.75 ms across six pairs, down from 270.91 ms on the previous backend. The previous executable reproduced each root. [State proofs](ledger/README.md#offline-state-proofs)
+
 - Reuse the 480 unchanged levels of occupied sparse-tree leaves during insertions and proof generation. Six paired 1,024-claim appends fell from 455.5 ms to 273.4 ms. Reference tests cover both sides of the cached depth. [Sparse state and measurements](ledger/README.md#offline-state-proofs)
 
 - Added ML-DSA-87 and SLH-DSA-SHAKE-256s for native spends and recipient commitments under explicitly configured network policies. Their signed transfers occupy 7,463 and 30,100 bytes. Public Testnet 1 retains its two original suites. [Wire layout and policy bits](ledger/README.md#native-transfer-verifier)

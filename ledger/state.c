@@ -1,6 +1,7 @@
 #include "demos_ledger_state.h"
 #include "tagged.h"
 
+#include <openssl/evp.h>
 #include <stdlib.h>
 
 #define WIDTH DEMOS_STATE_BYTES
@@ -66,10 +67,16 @@ bit(const uint8_t *key, unsigned depth)
 static void
 branch_hash(const uint8_t *left, const uint8_t *right, digest out)
 {
-  uint8_t pair[WIDTH * 2];
-  memcpy(pair, left, WIDTH);
-  memcpy(pair + WIDTH, right, WIDTH);
-  tagged_hash("smt/node", pair, sizeof(pair), out);
+  static const char tag[] = "smt/node";
+  uint8_t input[sizeof(tag) + WIDTH * 2];
+  input[0] = (uint8_t)(sizeof(tag) - 1);
+  memcpy(input + 1, tag, sizeof(tag) - 1);
+  memcpy(input + sizeof(tag), left, WIDTH);
+  memcpy(input + sizeof(tag) + WIDTH, right, WIDTH);
+  /* OpenSSL can dispatch SHA-512 to the CPU's crypto instructions. The
+     original backend accepts the same preimage if no provider is available. */
+  if (!EVP_Q_digest(NULL, "SHA512", NULL, input, sizeof(input), out, NULL))
+    crypto_hash_sha512(out, input, sizeof(input));
 }
 
 static void
