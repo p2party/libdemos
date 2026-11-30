@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse one OpenSSL SHA-512 context while lifting a long sparse leaf path. Six paired appends of 1,024 claims took a median 95.80 ms, compared with 143.44 ms using one provider lookup per branch on an M2 Max. Each root matched the previous executable. [Benchmark and measurements](https://github.com/p2party/p2party-server/blob/master/tools/ordering/payment-capacity.md)
+
 - Compute sparse-tree branch hashes with the native OpenSSL SHA-512 provider. A 1,024-claim append on an M2 Max took a median 142.75 ms across six pairs, down from 270.91 ms on the previous backend. The previous executable reproduced each root. [State proofs](ledger/README.md#offline-state-proofs)
 
 - Reuse the 480 unchanged levels of occupied sparse-tree leaves during insertions and proof generation. Six paired 1,024-claim appends fell from 455.5 ms to 273.4 ms. Reference tests cover both sides of the cached depth. [Sparse state and measurements](ledger/README.md#offline-state-proofs)

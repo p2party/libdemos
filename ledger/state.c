@@ -65,7 +65,8 @@ bit(const uint8_t *key, unsigned depth)
 }
 
 static void
-branch_hash(const uint8_t *left, const uint8_t *right, digest out)
+branch_hash_ctx(const uint8_t *left, const uint8_t *right, digest out,
+                EVP_MD_CTX *ctx, const EVP_MD *md)
 {
   static const char tag[] = "smt/node";
   uint8_t input[sizeof(tag) + WIDTH * 2];
@@ -75,8 +76,18 @@ branch_hash(const uint8_t *left, const uint8_t *right, digest out)
   memcpy(input + sizeof(tag) + WIDTH, right, WIDTH);
   /* OpenSSL can dispatch SHA-512 to the CPU's crypto instructions. The
      original backend accepts the same preimage if no provider is available. */
+  if (ctx && md && EVP_DigestInit_ex(ctx, md, NULL) == 1
+      && EVP_DigestUpdate(ctx, input, sizeof(input)) == 1
+      && EVP_DigestFinal_ex(ctx, out, NULL) == 1)
+    return;
   if (!EVP_Q_digest(NULL, "SHA512", NULL, input, sizeof(input), out, NULL))
     crypto_hash_sha512(out, input, sizeof(input));
+}
+
+static void
+branch_hash(const uint8_t *left, const uint8_t *right, digest out)
+{
+  branch_hash_ctx(left, right, out, NULL, NULL);
 }
 
 static void
@@ -99,6 +110,24 @@ static void
 lift(const uint8_t *key, unsigned depth, unsigned at, const empty_hashes *empty,
      digest value)
 {
+  /* Hundreds of dependent hashes make up an unbranched leaf path. Reuse a
+     private context for this call, so independent trees can run concurrently.
+   */
+  if (depth - at >= LEAF_CACHE_DEPTH)
+  {
+    EVP_MD *md = EVP_MD_fetch(NULL, "SHA512", NULL);
+    EVP_MD_CTX *ctx = EVP_MD_CTX_new();
+    for (unsigned d = depth; d > at; --d)
+    {
+      const uint8_t *sibling = empty->at[d];
+      if (bit(key, d - 1)) branch_hash_ctx(sibling, value, value, ctx, md);
+      else
+        branch_hash_ctx(value, sibling, value, ctx, md);
+    }
+    EVP_MD_CTX_free(ctx);
+    EVP_MD_free(md);
+    return;
+  }
   for (unsigned d = depth; d > at; --d)
     join_path(bit(key, d - 1), value, empty->at[d]);
 }
