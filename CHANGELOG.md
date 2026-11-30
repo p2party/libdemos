@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reuse the 480 unchanged levels of occupied sparse-tree leaves during insertions and proof generation. Six paired 1,024-claim appends fell from 455.5 ms to 273.4 ms. Reference tests cover both sides of the cached depth. [Sparse state and measurements](ledger/README.md#offline-state-proofs)
+
 - Added ML-DSA-87 and SLH-DSA-SHAKE-256s for native spends and recipient commitments under explicitly configured network policies. Their signed transfers occupy 7,463 and 30,100 bytes. Public Testnet 1 retains its two original suites. [Wire layout and policy bits](ledger/README.md#native-transfer-verifier)
 - Implemented SHA-512 receipt roots, inclusion proofs and append-only consistency proofs over ordered native move IDs. Added an offline CLI, independent hash and proof vectors, and local sanitizer fuzzing. Clients supply roots authenticated for the intended ledger and height. [Receipt log and verification examples](ledger/README.md#offline-receipt-log)
 - Added offline SHA-512 membership, absence and insertion proofs for spent units, applied moves and used owner commitments. Tests compare canonical witnesses with an independent implementation and verify state transitions for native signed transfers. [State proof format](ledger/README.md#offline-state-proofs)

@@ -53,6 +53,35 @@ main(void)
     CHECK(demos_state_insert(b, (enum demos_state_kind)(1 + i % 3), id));
   }
   CHECK(demos_state_root(b, expected) && !memcmp(expected, next, 64));
+  /* The tagged SHA-512 owner keys in these pairs share 31, 32 and 33
+     leading bits. Verify both sides of the cached-path boundary against
+     the independent witness-based root computation. */
+  const unsigned shared[][2]
+      = { { 48573, 80339 }, { 109317, 164275 }, { 35880, 71765 } };
+  for (size_t i = 0; i < sizeof(shared) / sizeof(shared[0]); ++i)
+  {
+    demos_state *tree = demos_state_new();
+    CHECK(tree);
+    for (unsigned j = 0; j < 2; ++j)
+    {
+      unsigned v = shared[i][j];
+      memset(id, 0, sizeof(id));
+      for (unsigned k = 0; k < 4; ++k)
+        id[63 - k] = (uint8_t)(v >> (k * 8));
+      CHECK(demos_state_root(tree, old));
+      CHECK(demos_state_prove(tree, DEMOS_STATE_OWNER, id, proof, sizeof(proof),
+                              &size));
+      CHECK(demos_state_insert_root(old, DEMOS_STATE_OWNER, id, proof, size,
+                                    expected));
+      CHECK(demos_state_insert(tree, DEMOS_STATE_OWNER, id));
+      CHECK(demos_state_root(tree, next)
+            && !memcmp(expected, next, sizeof(next)));
+      CHECK(demos_state_prove(tree, DEMOS_STATE_OWNER, id, proof, sizeof(proof),
+                              &size));
+      CHECK(demos_state_verify(next, DEMOS_STATE_OWNER, id, 1, proof, size));
+    }
+    demos_state_free(tree);
+  }
   demos_state_free(b);
   demos_state_free(a);
   demos_state_free(NULL);

@@ -5,6 +5,7 @@
 
 #define WIDTH DEMOS_STATE_BYTES
 #define DEPTH (8u * WIDTH)
+#define LEAF_CACHE_DEPTH 32u
 #define BITMAP_OFFSET (6u + WIDTH)
 typedef uint8_t digest[WIDTH];
 
@@ -15,7 +16,11 @@ typedef struct node
   digest key, hash;
   unsigned depth;
   struct node *children[2];
-  digest edges[2];
+  union
+  {
+    digest edges[2];  /* Branches bind both children. */
+    digest leaf_path; /* A leaf has no children. */
+  };
 } node;
 
 typedef struct
@@ -84,11 +89,26 @@ join_path(unsigned direction, digest value, const uint8_t *sibling)
 }
 
 static void
+lift(const uint8_t *key, unsigned depth, unsigned at, const empty_hashes *empty,
+     digest value)
+{
+  for (unsigned d = depth; d > at; --d)
+    join_path(bit(key, d - 1), value, empty->at[d]);
+}
+
+static void
 subtree_hash(const node *n, unsigned at, const empty_hashes *empty, digest out)
 {
-  memcpy(out, n->hash, WIDTH);
-  for (unsigned d = n->depth; d > at; --d)
-    join_path(bit(n->key, d - 1), out, empty->at[d]);
+  if (n->depth == DEPTH && at <= LEAF_CACHE_DEPTH)
+  {
+    memcpy(out, n->leaf_path, WIDTH);
+    lift(n->key, LEAF_CACHE_DEPTH, at, empty, out);
+  }
+  else
+  {
+    memcpy(out, n->hash, WIDTH);
+    lift(n->key, n->depth, at, empty, out);
+  }
 }
 
 static unsigned
@@ -100,13 +120,17 @@ shared_prefix(const uint8_t *a, const uint8_t *b, unsigned from, unsigned end)
 }
 
 static node *
-new_leaf(const digest key)
+new_leaf(const digest key, const empty_hashes *empty)
 {
   node *n = calloc(1, sizeof(*n));
   if (!n) return NULL;
   n->depth = DEPTH;
   memcpy(n->key, key, WIDTH);
   tagged_hash("smt/leaf", key, WIDTH, n->hash);
+  /* A later split can reuse the 480 unchanged hashes above this leaf.
+     A deeper split still derives its exact digest from the full leaf. */
+  memcpy(n->leaf_path, n->hash, WIDTH);
+  lift(key, DEPTH, LEAF_CACHE_DEPTH, empty, n->leaf_path);
   return n;
 }
 
@@ -117,7 +141,7 @@ insert_at(node **slot, unsigned from, const digest key,
   node *n = *slot;
   if (!n)
   {
-    *slot = new_leaf(key);
+    *slot = new_leaf(key, empty);
     return *slot != NULL;
   }
   unsigned d = shared_prefix(key, n->key, from, n->depth);
@@ -127,7 +151,7 @@ insert_at(node **slot, unsigned from, const digest key,
   {
     node *parent = calloc(1, sizeof(*parent));
     if (!parent) return 0;
-    parent->children[side] = new_leaf(key);
+    parent->children[side] = new_leaf(key, empty);
     if (!parent->children[side])
     {
       free(parent);
